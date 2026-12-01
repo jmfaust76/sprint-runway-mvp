@@ -1,8 +1,10 @@
 """SprintRunway AI — forecasting engine.
 
 Layers (top to bottom):
-  1. Data sources  — `CsvSource` today; a Jira / Azure DevOps / Google Sheets source
-                     only needs the same three methods (Stage 2).
+  1. Data sources  — `CsvSource` (three CSVs) and `ExcelSource` (one .xlsx, one tab per
+                     table); `resolve_source` picks one for a folder or file. A Jira /
+                     Azure DevOps / Google Sheets source only needs the same three
+                     methods (Stage 2).
   2. Validation    — schema + type checks; missing values become `DataIssue`s,
                      never invented defaults.
   3. Forecasting   — deterministic, pure functions over DataFrames + `ForecastConfig`.
@@ -10,12 +12,14 @@ Layers (top to bottom):
 
 CLI:
   python src/forecast_engine.py --as-of-date 2026-11-21 --cliff-buffer-weeks 4 --slip-multiplier 1.2
+  python src/forecast_engine.py --data-dir ~/sprintrunway-clients/acme   # reports go to acme/output/
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -181,6 +185,117 @@ class CsvSource:
         return tuple((self.data_dir / f).stat().st_mtime for f in self.FILES.values())
 
 
+class InputSourceError(Exception):
+    """An input location can't be read as SprintRunway data. The message is written for the user."""
+
+
+def _cell_text(value) -> str:
+    """A spreadsheet cell as the text a CSV would hold: ISO dates, whole numbers without '.0'."""
+    if value is None or value is pd.NaT or (isinstance(value, float) and math.isnan(value)):
+        return ""
+    if isinstance(value, datetime):
+        if value.tzinfo is None and value.time() == datetime.min.time():
+            return value.date().isoformat()
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+class ExcelSource:
+    """Reads the three MVP tables from one .xlsx workbook: one tab per table, named like the CSV files.
+
+    Cells are converted to the same text the CSV reader produces, so validation and forecasting are
+    identical for both formats. Fully blank rows (e.g. leftover formatting) are dropped.
+    """
+
+    SHEETS = {key: Path(name).stem for key, name in CsvSource.FILES.items()}
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.label = f"Workbook: {self.path.name}"
+        self._tables: dict[str, pd.DataFrame] | None = None
+
+    def _load(self) -> dict[str, pd.DataFrame]:
+        if self._tables is None:
+            try:
+                with pd.ExcelFile(self.path, engine="openpyxl") as book:
+                    missing = [s for s in self.SHEETS.values() if s not in book.sheet_names]
+                    if missing:
+                        raise InputSourceError(
+                            f"{self.path.name} is missing tab(s): {', '.join(missing)}. "
+                            f"Tabs found: {', '.join(book.sheet_names)}.")
+                    self._tables = {key: self._read_sheet(book, sheet) for key, sheet in self.SHEETS.items()}
+            except InputSourceError:
+                raise
+            except Exception as exc:  # corrupt, password-protected, or not really an .xlsx file
+                raise InputSourceError(f"Couldn't read {self.path.name}: {exc}") from exc
+        return self._tables
+
+    @staticmethod
+    def _read_sheet(book: pd.ExcelFile, sheet: str) -> pd.DataFrame:
+        raw = pd.read_excel(book, sheet_name=sheet, dtype=object)
+        df = raw.map(_cell_text)
+        df.columns = [str(c).strip() for c in raw.columns]
+        return df[~(df == "").all(axis=1)].reset_index(drop=True)
+
+    def budgets(self) -> pd.DataFrame:
+        return self._load()["budgets"]
+
+    def roster(self) -> pd.DataFrame:
+        return self._load()["roster"]
+
+    def delivery_metrics(self) -> pd.DataFrame:
+        return self._load()["delivery_metrics"]
+
+    def file_mtimes(self) -> tuple[float, ...]:
+        return (self.path.stat().st_mtime,)
+
+
+def resolve_source(location: str | Path) -> CsvSource | ExcelSource:
+    """Pick the reader for a client folder or file.
+
+    - an .xlsx file                      -> ExcelSource
+    - a folder with exactly one .xlsx    -> ExcelSource (any file name)
+    - a folder with the three CSVs       -> CsvSource
+    Anything ambiguous or incomplete raises InputSourceError instead of guessing.
+    """
+    p = Path(location).expanduser()
+    if p.is_file():
+        if p.suffix.lower() == ".xlsx":
+            return ExcelSource(p)
+        raise InputSourceError(f"{p.name} isn't an .xlsx workbook. Use a folder with the three CSVs, "
+                               "or one .xlsx file.")
+    if not p.is_dir():
+        raise InputSourceError(f"Folder not found: {p}")
+    workbooks = sorted(x for x in p.iterdir()
+                       if x.is_file() and x.suffix.lower() == ".xlsx" and not x.name.startswith(("~$", ".")))
+    csvs = [p / name for name in CsvSource.FILES.values()]
+    present = [c.name for c in csvs if c.exists()]
+    if len(workbooks) > 1:
+        raise InputSourceError(f"{p.name} has {len(workbooks)} workbooks ({', '.join(w.name for w in workbooks)}). "
+                               "Keep exactly one so it's clear which numbers are used.")
+    if workbooks and present:
+        raise InputSourceError(f"{p.name} has both a workbook ({workbooks[0].name}) and CSV files "
+                               f"({', '.join(present)}). Keep one format so it's clear which numbers are used.")
+    if workbooks:
+        return ExcelSource(workbooks[0])
+    missing = [c.name for c in csvs if not c.exists()]
+    if missing:
+        raise InputSourceError(f"{p.name} has no .xlsx workbook and is missing {', '.join(missing)}.")
+    return CsvSource(p)
+
+
+def default_output_dir(location: str | Path) -> Path:
+    """Where reports and the 'What Changed' baseline go: output/ for the bundled sample data,
+    otherwise <client folder>/output so clients never overwrite each other."""
+    p = Path(location).expanduser().resolve()
+    folder = p.parent if p.suffix.lower() == ".xlsx" else p
+    return DEFAULT_OUTPUT_DIR if folder == DEFAULT_DATA_DIR.resolve() else folder / "output"
+
+
 # --------------------------------------------------------------------------------------
 # 2. Validation
 # --------------------------------------------------------------------------------------
@@ -236,6 +351,19 @@ def _parse_dates(df, cols, source, issues, id_col="product_id", allow_blank=()):
     return df
 
 
+def _flag_fractions(df, cols, source, issues, label_col=None):
+    """0–100 columns holding a value between 0 and 1 usually mean a spreadsheet percent cell
+    (32% is stored as 0.32). Flag it; never rescale it."""
+    for col in cols:
+        for _, row in df.iterrows():
+            v = row[col]
+            if pd.notna(v) and 0 < v < 1:
+                who = f"{row[label_col]} " if label_col else ""
+                issues.append(DataIssue(source, row.get("product_id") or None, col,
+                                        f"{who}value {v:g} looks like a fraction; this column expects 0–100 "
+                                        "(32 means 32%). Used as-is."))
+
+
 def validate_budgets(raw: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame:
     df = _require_columns(raw, BUDGET_COLUMNS, "budgets", issues)
     df = _parse_numeric(df, ["total_annual_budget", "remaining_budget", "remaining_backlog_points"], "budgets", issues)
@@ -249,6 +377,7 @@ def validate_budgets(raw: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame
 def validate_roster(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIssue]) -> pd.DataFrame:
     df = _require_columns(raw, ROSTER_COLUMNS, "roster", issues)
     df = _parse_numeric(df, ["allocation_pct", "blended_hourly_rate"], "roster", issues, id_col="product_id")
+    _flag_fractions(df, ["allocation_pct"], "roster", issues, label_col="member_id")
     df = _parse_numeric(df, ["weekly_hours"], "roster", issues, allow_blank=("weekly_hours",))
     filled = df["weekly_hours"].isna()
     for _, row in df[filled].iterrows():
@@ -274,6 +403,7 @@ def validate_metrics(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIs
     df = _require_columns(raw, METRICS_COLUMNS, "delivery_metrics", issues)
     df = _parse_numeric(df, ["avg_velocity_points", "avg_throughput_items", "carryover_pct", "rework_pct",
                              "active_blockers"], "delivery_metrics", issues)
+    _flag_fractions(df, ["carryover_pct", "rework_pct"], "delivery_metrics", issues)
     df = _parse_numeric(df, ["sprint_length_weeks"], "delivery_metrics", issues, allow_blank=("sprint_length_weeks",))
     filled = df["sprint_length_weeks"].isna()
     for _, row in df[filled].iterrows():
@@ -301,11 +431,15 @@ def validate_metrics(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIs
 def load_all(source: DataSource | str | Path = DEFAULT_DATA_DIR, cfg: ForecastConfig | None = None) -> InputBundle:
     cfg = cfg or ForecastConfig()
     if isinstance(source, (str, Path)):
-        source = CsvSource(source)
+        source = resolve_source(source)
     issues: list[DataIssue] = []
     budgets = validate_budgets(source.budgets(), issues)
     roster = validate_roster(source.roster(), cfg, issues)
     metrics = validate_metrics(source.delivery_metrics(), cfg, issues)
+    if budgets.empty:
+        raise InputSourceError("The budgets table has no rows yet. Add at least one product.")
+    if roster.empty:
+        raise InputSourceError("The roster_allocations table has no rows yet. Add at least one person.")
 
     known = set(budgets["product_id"])
     for pid in sorted(set(roster["product_id"]) - known):
@@ -887,16 +1021,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--slip-multiplier", type=float, default=1.20, help="Slip-case weekly burn multiplier")
     ap.add_argument("--honor-contract-end-dates", action="store_true",
                     help="Stop contractor burn after contract_end_date")
-    ap.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    ap.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR,
+                    help="Folder with one .xlsx workbook or the three CSVs, or the .xlsx file itself")
+    ap.add_argument("--output-dir", type=Path, default=None,
+                    help="Default: output/ for the sample data, otherwise <client folder>/output")
     args = ap.parse_args(argv)
+    output_dir = args.output_dir or default_output_dir(args.data_dir)
 
     cfg = ForecastConfig(as_of_date=args.as_of_date, cliff_buffer_weeks=args.cliff_buffer_weeks,
                          slip_cost_multiplier=args.slip_multiplier,
                          honor_contract_end_dates=args.honor_contract_end_dates)
-    bundle = load_all(CsvSource(args.data_dir), cfg)
-    result = run_forecast(bundle, cfg, args.output_dir)
-    paths = write_outputs(result, bundle, args.output_dir)
+    try:
+        bundle = load_all(resolve_source(args.data_dir), cfg)
+    except InputSourceError as exc:
+        print(f"INPUT ERROR: {exc}", file=sys.stderr)
+        return 2
+    result = run_forecast(bundle, cfg, output_dir)
+    paths = write_outputs(result, bundle, output_dir)
 
     for w in result.freshness_warnings:
         print(f"FRESHNESS: {w}")

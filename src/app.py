@@ -48,6 +48,21 @@ def _demo_mode() -> bool:
 
 DEMO_MODE = _demo_mode()
 
+# One folder per client (one .xlsx workbook or the three CSVs), kept outside the repo.
+CLIENTS_DIR = Path(os.environ.get("SPRINTRUNWAY_CLIENTS_DIR", "~/sprintrunway-clients")).expanduser()
+SAMPLE_CHOICE, CUSTOM_CHOICE = "Sample data", "Custom folder…"
+
+
+def _inside_repo(path: Path) -> bool:
+    """Anything inside the project folder can be committed and pushed to the public repo."""
+    return path.expanduser().resolve().is_relative_to(fe.PROJECT_ROOT.resolve())
+
+
+def _client_folders() -> list[str]:
+    if _inside_repo(CLIENTS_DIR) or not CLIENTS_DIR.is_dir():
+        return []
+    return sorted(p.name for p in CLIENTS_DIR.iterdir() if p.is_dir() and not p.name.startswith("."))
+
 
 # --------------------------------------------------------------------------------------
 # Cached data access — keyed on file mtimes so CSV edits refresh automatically
@@ -59,7 +74,7 @@ def _mtime(path: Path) -> float:
 @st.cache_data(show_spinner="Loading inputs & forecasting…")
 def cached_forecast(data_dir: str, output_dir: str, input_mtimes: tuple, snapshot_mtime: float, cfg_items: tuple):
     cfg = fe.ForecastConfig(**dict(cfg_items))
-    bundle = fe.load_all(fe.CsvSource(data_dir), cfg)
+    bundle = fe.load_all(fe.resolve_source(data_dir), cfg)
     result = fe.run_forecast(bundle, cfg, Path(output_dir))
     return bundle, result
 
@@ -88,11 +103,29 @@ with st.sidebar:
                            "so scope fit becomes an upper bound.")
     st.divider()
     if DEMO_MODE:
-        data_dir = fe.DEFAULT_DATA_DIR
+        data_dir, client_name = fe.DEFAULT_DATA_DIR, SAMPLE_CHOICE
         st.caption("Demo: fixed to the bundled sample data.")
     else:
-        data_dir = Path(st.text_input("Data directory", str(fe.DEFAULT_DATA_DIR)))
-    output_dir = fe.DEFAULT_OUTPUT_DIR
+        if _inside_repo(CLIENTS_DIR):
+            st.warning(f"The clients folder ({CLIENTS_DIR}) is inside the project repo, so it's ignored. "
+                       "Move it outside the repo so client data can't be committed or pushed.")
+        clients = _client_folders()
+        choice = st.selectbox("Client", [SAMPLE_CHOICE, *clients, CUSTOM_CHOICE],
+                              help=f"Each folder in {CLIENTS_DIR} is one client, holding one .xlsx workbook "
+                                   "or the three CSVs.")
+        if not clients and not _inside_repo(CLIENTS_DIR):
+            st.caption(f"No client folders yet. Create one per client in {CLIENTS_DIR}.")
+        if choice == SAMPLE_CHOICE:
+            data_dir, client_name = fe.DEFAULT_DATA_DIR, SAMPLE_CHOICE
+        elif choice == CUSTOM_CHOICE:
+            data_dir = Path(st.text_input("Folder or .xlsx file", str(fe.DEFAULT_DATA_DIR))).expanduser()
+            client_name = data_dir.stem if data_dir.suffix.lower() == ".xlsx" else data_dir.name
+            if _inside_repo(data_dir) and data_dir.resolve() != fe.DEFAULT_DATA_DIR.resolve():
+                st.warning("This location is inside the project repo. Anything saved here can be committed "
+                           "and pushed to the public GitHub repo.")
+        else:
+            data_dir, client_name = CLIENTS_DIR / choice, choice
+    output_dir = fe.default_output_dir(data_dir)
     if st.button("Reload data", icon="🔄"):
         st.cache_data.clear()
 
@@ -102,13 +135,14 @@ cfg = fe.ForecastConfig(as_of_date=as_of, cliff_buffer_weeks=float(buffer_weeks)
 cfg_items = tuple(sorted(fe.asdict(cfg).items()))
 
 try:
-    src = fe.CsvSource(data_dir)
+    src = fe.resolve_source(data_dir)
     mtimes = src.file_mtimes()
-except FileNotFoundError as exc:
-    st.error(f"Input file not found: {exc.filename}")
+    snap_mtime = _mtime(output_dir / fe.SNAPSHOT_FILENAME)
+    bundle, result = cached_forecast(str(data_dir), str(output_dir), mtimes, snap_mtime, cfg_items)
+except (fe.InputSourceError, FileNotFoundError) as exc:
+    st.title("SprintRunway AI")
+    st.error(f"**Can't load {client_name}:** {exc}")
     st.stop()
-snap_mtime = _mtime(output_dir / fe.SNAPSHOT_FILENAME)
-bundle, result = cached_forecast(str(data_dir), str(output_dir), mtimes, snap_mtime, cfg_items)
 P, K = result.products, result.kpis
 
 # --------------------------------------------------------------------------------------
@@ -119,6 +153,9 @@ st.caption("Development team budget, runway & turnover-risk forecast")
 if DEMO_MODE:
     st.info(f"**Demo with fictional sample data.** To use your own data, run SprintRunway locally; "
             f"see the [README on GitHub]({REPO_URL}).", icon="🧪")
+else:
+    st.markdown(f"#### Client: {client_name}")
+    st.caption(f"Source: {bundle.source_label}")
 
 synced = [t for t in P["last_synced_utc"] if t is not None]
 synced_txt = f"{max(synced):%Y-%m-%d %H:%M} UTC" if synced else "unknown"
@@ -326,10 +363,10 @@ if DEMO_MODE:
                "computer; nothing is saved on the server.")
     e2, e3 = st.columns(2)
 else:
-    st.caption("Exports use member_id only — no personal names. Writing to /output also saves the baseline "
-               "for the next run's delta summary.")
+    st.caption(f"Exports use member_id only — no personal names. Writing saves to {output_dir} and sets "
+               "the baseline for this client's next \"What Changed\" summary.")
     e1, e2, e3 = st.columns(3)
-    if e1.button("Write reports to /output", type="primary", icon="💾"):
+    if e1.button("Write reports", type="primary", icon="💾"):
         paths = fe.write_outputs(result, bundle, output_dir)
         st.success(f"Wrote {paths['report'].name} and {paths['forecast'].name} to {output_dir}")
 e2.download_button("Download Markdown brief", fe.render_markdown_report(result, bundle),

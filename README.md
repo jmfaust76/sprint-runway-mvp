@@ -32,7 +32,7 @@ pip install -r requirements.txt
 streamlit run src/app.py
 ```
 
-The sidebar has controls for the as-of date, cliff buffer, Slip multiplier, scenario assumptions, the **Honor Contract End Dates** toggle and the data directory. Edits to the CSVs are picked up the next time you interact with or reload the page.
+The sidebar has controls for the as-of date, cliff buffer, Slip multiplier, scenario assumptions, the **Honor Contract End Dates** toggle and a **Client** picker (see [Client folders](#client-folders)). Edits to the input files are picked up the next time you interact with or reload the page.
 
 **Command line.** This writes a Markdown brief and a forecast CSV to `output/`:
 
@@ -46,28 +46,41 @@ python src/forecast_engine.py --as-of-date 2026-11-21
 | `--cliff-buffer-weeks` | `4` | Window after period end that still counts as Warning |
 | `--slip-multiplier` | `1.2` | Weekly burn multiplier in the Slip case |
 | `--honor-contract-end-dates` | off | Stop contractor burn after `contract_end_date` |
-| `--data-dir` | `data/` | Folder containing the three input CSVs |
-| `--output-dir` | `output/` | Where the brief and CSV are written |
+| `--data-dir` | `data/` | A client folder (one `.xlsx` workbook or the three CSVs), or the `.xlsx` file itself |
+| `--output-dir` | `output/` for the sample data, otherwise `<client folder>/output` | Where the brief, CSV and "What Changed" baseline are written |
 
 ## Inputs
 
-Three CSV files:
+Three tables, sent either as **one workbook with three tabs** (recommended) or as **three CSV files**:
 
-| File | Contains |
+| Table (tab or CSV) | Contains |
 |---|---|
-| `budgets.csv` | Budget period, total and remaining budget, remaining backlog points per product |
-| `roster_allocations.csv` | Allocation %, blended hourly rate, weekly hours, employment type and contract end date per person per product |
-| `delivery_metrics.csv` | Sprint length, committed velocity, carryover %, rework %, throughput, active blockers and last-synced time per product |
+| `budgets` | Budget period, total and remaining budget, remaining backlog points per product |
+| `roster_allocations` | Allocation %, blended hourly rate, weekly hours, employment type and contract end date per person per product |
+| `delivery_metrics` | Sprint length, committed velocity, carryover %, rework %, throughput, active blockers and last-synced time per product |
 
-Blank templates are in [`templates/`](templates/). The [fill-in guide](templates/FILL_IN_GUIDE.md) defines every column and explains how to pull the metrics from Jira or Azure DevOps.
+Blank templates are in [`templates/`](templates/). The workbook, [`sprintrunway_inputs.xlsx`](templates/sprintrunway_inputs.xlsx), has drop-downs and number checks built in. The [fill-in guide](templates/FILL_IN_GUIDE.md) defines every column and explains how to pull the metrics from Jira or Azure DevOps.
 
-**To use your own data**, keep it *outside* this repo and point the tool at it:
+### Client folders
 
-```bash
-python src/forecast_engine.py --data-dir ~/sprintrunway-data/my-team
+Keep each client's data in its own folder, **outside this repo**. Real budgets and rates don't belong in a public repository.
+
+```text
+~/sprintrunway-clients/
+  acme/
+    Acme inputs.xlsx      # one workbook (any name), or the three CSVs
+    output/               # created automatically: brief, forecast CSV, "What Changed" baseline
 ```
 
-In the dashboard, the same setting is the **Data directory** field in the sidebar. Real budgets and rates don't belong in a public repository.
+- **Dashboard:** pick the client from the **Client** drop-down in the sidebar. A "Client: …" label at the top shows whose numbers are on screen. **Write reports** saves to that client's `output/`, so clients never overwrite each other.
+- **Command line:**
+
+  ```bash
+  python src/forecast_engine.py --as-of-date 2026-11-30 --data-dir ~/sprintrunway-clients/acme
+  ```
+
+- **Different location:** to keep client folders elsewhere, set `SPRINTRUNWAY_CLIENTS_DIR` before starting the dashboard. The dashboard ignores a clients folder placed inside the repo.
+- **Ambiguous folders:** a folder with two workbooks, or with both a workbook and CSVs, shows an error rather than guessing which to use.
 
 ## How the forecast works
 
@@ -116,8 +129,10 @@ src/
   forecast_engine.py   # loaders, validation, forecasting math, exporters, CLI
   app.py               # Streamlit + Plotly dashboard
 data/                  # fictional sample inputs
-templates/             # blank input CSVs + fill-in guide
-output/                # generated briefs and forecasts (gitignored)
+templates/             # blank input workbook and CSVs + fill-in guide
+scripts/
+  build_input_workbook.py   # regenerates templates/sprintrunway_inputs.xlsx from the engine's columns
+output/                # generated briefs and forecasts for the sample data (gitignored)
 ```
 
 ## Roadmap
