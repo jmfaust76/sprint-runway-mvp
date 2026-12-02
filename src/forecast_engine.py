@@ -107,7 +107,8 @@ class ForecastConfig:
         else:
             lines.append(
                 "Honor Contract End Dates: OFF — burn held flat through period_end (work assumed to continue via "
-                "renewal or backfill); roll-off surfaces as a Turnover Risk flag."
+                "renewal or backfill); a contract ending before period_end or inside the cliff buffer surfaces as "
+                "a Turnover Risk flag."
             )
         return lines
 
@@ -620,17 +621,20 @@ def flag_context_switching(member_burn: pd.DataFrame, pid: str) -> list[dict]:
 
 
 def flag_contractor_rolloff(member_burn: pd.DataFrame, pid: str, period_end: date | None,
-                            product_weekly_burn: float) -> list[dict]:
+                            product_weekly_burn: float, buffer_weeks: float = 0.0) -> list[dict]:
+    """Contractors whose contract ends before period_end, or inside the cliff buffer that follows it."""
     if period_end is None:
         return []
+    buffer_end = period_end + timedelta(weeks=buffer_weeks)
     rows = member_burn[(member_burn["product_id"] == pid) & member_burn["is_contractor"]]
     out = []
     for _, m in rows.iterrows():
         end = m["contract_end_date"]
-        if end is not None and end < period_end:
+        if end is not None and (end < period_end or (buffer_weeks > 0 and end <= buffer_end)):
             out.append({
                 "member_id": m["member_id"], "name": m["name"], "role": m["role"],
                 "contract_end_date": end,
+                "in_buffer": end >= period_end,
                 "weekly_cost": m["weekly_cost"],
                 "share_of_burn_pct": (m["weekly_cost"] / product_weekly_burn * 100) if product_weekly_burn else float("nan"),
             })
@@ -762,7 +766,11 @@ def key_drivers(products: pd.DataFrame) -> list[str]:
         if not pd.isna(p["contractor_share_pct"]):
             parts.append(f"Contractors are {p['contractor_share_pct']:.0f}% of burn")
         if p["rolloff"]:
-            parts.append(f"{len(p['rolloff'])} contractor(s) roll off before period end")
+            n_buf = sum(1 for r in p["rolloff"] if r.get("in_buffer"))
+            if len(p["rolloff"]) > n_buf:
+                parts.append(f"{len(p['rolloff']) - n_buf} contractor(s) roll off before period end")
+            if n_buf:
+                parts.append(f"{n_buf} contractor(s) roll off inside the cliff buffer")
         if has_flag(p["false_velocity"]):
             parts.append(f"carryover {p['carryover_pct']:g}% / rework {p['rework_pct']:g}% depress net velocity to "
                          f"{p['base_net_velocity']:.1f} pts/sprint")
@@ -828,7 +836,8 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
             "risk_reason": reason,
             "false_velocity": flag_false_velocity(met, cfg),
             "context_switching": flag_context_switching(member_burn, pid),
-            "rolloff": flag_contractor_rolloff(member_burn, pid, b["period_end"], pb_idx.loc[pid, "weekly_burn"]),
+            "rolloff": flag_contractor_rolloff(member_burn, pid, b["period_end"], pb_idx.loc[pid, "weekly_burn"],
+                                               cfg.cliff_buffer_weeks),
         }
         p["actions"] = recommend_actions(p, cfg)
         rows.append(p)
@@ -915,7 +924,8 @@ def forecast_table(result: ForecastResult) -> pd.DataFrame:
     return df
 
 
-def render_markdown_report(result: ForecastResult, bundle: InputBundle) -> str:
+def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summary: str | None = None) -> str:
+    """The executive brief. `ai_summary` is optional text that has already passed ai_summary.check_summary."""
     cfg, k, P = result.config, result.kpis, result.products
     synced = [t for t in P["last_synced_utc"] if t is not None]
     synced_txt = (f"{min(synced):%Y-%m-%d %H:%M} UTC" if synced and min(synced) == max(synced)
@@ -931,6 +941,10 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle) -> str:
     ]
     if result.freshness_warnings:
         L += ["> ⚠️ **Data freshness**", *[f"> - {w}" for w in result.freshness_warnings], ""]
+    if ai_summary:
+        L += ["## Executive Summary", "",
+              "_Written by Claude from this forecast; every number and date was checked against it._", "",
+              ai_summary.strip(), ""]
     L += [
         "## Executive KPIs",
         "",
@@ -981,7 +995,8 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle) -> str:
                 items.append(f"{c['member_id']} ({c['role']}, {c['allocation_pct']:g}% here; also {where})")
             L.append("- ⚠️ **Context-Switching Risk:** " + "; ".join(items))
         if p["rolloff"]:
-            items = [f"{r['member_id']} ({r['role']}) ends {r['contract_end_date']:%b %d} — "
+            items = [f"{r['member_id']} ({r['role']}) ends {r['contract_end_date']:%b %d}"
+                     f"{' (inside the cliff buffer)' if r.get('in_buffer') else ''} — "
                      f"{r['share_of_burn_pct']:.0f}% of burn" for r in p["rolloff"]]
             L.append("- 🔻 **Contractor Roll-Off / Turnover Risk:** " + "; ".join(items))
         L += ["", "**Recommended actions**", "", *[f"1. {a}" for a in p["actions"]], ""]
@@ -991,12 +1006,13 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle) -> str:
     return "\n".join(L)
 
 
-def write_outputs(result: ForecastResult, bundle: InputBundle, output_dir: Path = DEFAULT_OUTPUT_DIR) -> dict[str, Path]:
+def write_outputs(result: ForecastResult, bundle: InputBundle, output_dir: Path = DEFAULT_OUTPUT_DIR,
+                  ai_summary: str | None = None) -> dict[str, Path]:
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report = output_dir / REPORT_FILENAME
     table = output_dir / FORECAST_FILENAME
-    report.write_text(render_markdown_report(result, bundle), encoding="utf-8")
+    report.write_text(render_markdown_report(result, bundle, ai_summary), encoding="utf-8")
     forecast_table(result).to_csv(table, index=False)
     write_snapshot(result, output_dir)
     return {"report": report, "forecast": table}

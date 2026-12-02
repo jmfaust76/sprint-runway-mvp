@@ -65,6 +65,8 @@ div[class*="st-key-sr-panel"] [data-testid="stMarkdownContainer"] li {{ margin-b
 div[class*="st-key-sr-panel"] {{
   background: #fff; border: 1px solid {LINE}; border-radius: 18px; padding: 24px; box-sizing: border-box;
 }}
+.st-key-sr-panel-summary [data-testid="stMarkdownContainer"] p,
+.st-key-sr-panel-summary [data-testid="stMarkdownContainer"] li {{ font-size: 16px; line-height: 1.5; max-width: 80ch; }}
 .sr-head {{ display: flex; justify-content: space-between; align-items: center; gap: 6px 12px; flex-wrap: wrap; }}
 .sr-h2 {{ margin: 0; font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -0.012em; color: {INK}; }}
 .sr-muted {{ font-size: 13px; color: {INK2}; }}

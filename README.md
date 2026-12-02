@@ -11,7 +11,7 @@ SprintRunway joins agile delivery signals (velocity, carryover, rework, backlog)
 - **Risk flags:**
   - **False Velocity:** high carryover or rework hiding behind steady velocity.
   - **Context-Switching:** people split across products.
-  - **Contractor Roll-Off:** contracts ending before period end.
+  - **Contractor Roll-Off:** contracts ending before period end or inside the cliff buffer after it.
 - **Recommended actions** for Product Owners and leadership, such as a bridge-funding amount, a decide-by date for contractor renewals, or a descoping target.
 
 ## Quick start
@@ -115,6 +115,25 @@ Every assumption in effect is printed in the dashboard and in the brief.
 
 Exports identify people **only by `member_id`**. Names appear only in the local dashboard.
 
+## Executive summary written by Claude (optional)
+
+The Overview tab can show a short plain-English summary written by Claude, and the brief includes it once written.
+
+- **Turn it on:** copy `.env.example` to `.env`, paste your key from [console.anthropic.com](https://console.anthropic.com) after `ANTHROPIC_API_KEY=`, and restart the dashboard. Git ignores `.env`; never commit or share the key.
+- **What is sent:** only computed forecast results (product names, dollar amounts, dates, percentages, risk tiers and contractor member IDs). Never personal names, hourly rates or roster rows.
+- **When it runs:** only when someone clicks **Write summary with Claude**. Each summary costs a few cents of API credit and is saved per client and scenario in that client's `output/ai_summary.json`.
+- **Number check:** every number and date in Claude's text must match the forecast, and no person's name may appear. Otherwise the draft is rejected and the dashboard shows why.
+- **Public demo:** shows a summary written ahead of time (`data/sample_ai_summary.json`, made with `python scripts/write_demo_summary.py`), so visitors never use your API credits.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests cover the burn math, scenarios, risk tiers, contractor roll-off, export privacy, the summary's number check (with a fake Claude client, so no API calls) and a headless run of the dashboard. Run them before every commit.
+
 ## Data principles
 
 - **No timesheets.** Burn comes from allocations and rates.
@@ -129,11 +148,14 @@ src/
   forecast_engine.py   # loaders, validation, forecasting math, exporters, CLI
   app.py               # Streamlit dashboard: controls, caching and layout
   ui.py                # dashboard look: CSS, HTML pieces and the Plotly runway chart
+  ai_summary.py        # Claude-written executive summary and its number check
 .streamlit/config.toml # theme (Apple SF Pro font, colors)
 data/                  # fictional sample inputs
 templates/             # blank input workbook and CSVs + fill-in guide
 scripts/
   build_input_workbook.py   # regenerates templates/sprintrunway_inputs.xlsx from the engine's columns
+  write_demo_summary.py     # writes the demo's Claude summary for the sample data
+tests/                 # pytest suite
 output/                # generated briefs and forecasts for the sample data (gitignored)
 ```
 

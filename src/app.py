@@ -20,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+import ai_summary as ai
 import forecast_engine as fe
 import ui
 
@@ -167,8 +168,14 @@ if result.freshness_warnings or result.issues:
     st.warning(f"**Data needs attention:** {n_notes} note{'s' if n_notes != 1 else ''} about the inputs. "
                "See the Changes tab.", icon=":material/warning:")
 
+# Claude-written summary: only ever requested when someone clicks the button; saved per client and scenario.
+summary_hash = ai.facts_hash(ai.build_facts(result))
+summary_path = ai.DEMO_SUMMARY_PATH if DEMO_MODE else output_dir / ai.SUMMARY_FILENAME
+summary = st.session_state.get(f"ai_summary_{summary_hash}") or ai.load_summary(summary_path, summary_hash)
+summary_text = summary.text if summary else None
+
 if write_clicked:
-    paths = fe.write_outputs(result, bundle, output_dir)
+    paths = fe.write_outputs(result, bundle, output_dir, summary_text)
     st.toast(f"Saved {paths['report'].name} and {paths['forecast'].name} to {output_dir}", icon=":material/check_circle:")
 
 colors = ui.product_colors(P)
@@ -178,10 +185,55 @@ chart_end = latest_pe + timedelta(weeks=max(buffer_weeks, 1))
 
 tab_overview, tab_products, tab_changes, tab_reports = st.tabs(["Overview", "Products", "Changes", "Reports"])
 
+
+def _write_summary() -> None:
+    with st.spinner("Claude is writing the summary…"):
+        try:
+            new = ai.write_summary(result)
+        except ai.SummaryError as exc:
+            st.error(str(exc), icon=":material/error:")
+            return
+    if new.ok:
+        ai.save_summary(new, summary_path)
+        st.session_state[f"ai_summary_{summary_hash}"] = new
+        st.session_state.pop(f"ai_rejected_{summary_hash}", None)
+    else:
+        st.session_state[f"ai_rejected_{summary_hash}"] = new
+    st.rerun()
+
+
+def summary_panel() -> None:
+    with st.container(key="sr-panel-summary"):
+        right = ('<span class="sr-muted">Written by Claude, every number checked against this forecast</span>'
+                 if summary else "")
+        st.html(ui.panel_head("Executive summary", right))
+        rejected = st.session_state.get(f"ai_rejected_{summary_hash}")
+        if rejected:
+            st.warning("Claude's latest draft used numbers or dates that aren't in this forecast, so it wasn't used: "
+                       + "; ".join(rejected.problems[:4]), icon=":material/rule:")
+        if summary:
+            st.markdown(summary.text)
+            if not DEMO_MODE and st.button("Rewrite", type="tertiary", icon=":material/refresh:", key="ai_rewrite"):
+                _write_summary()
+        elif DEMO_MODE:
+            st.caption("The demo shows a Claude-written summary for the default scenario. Reset the Scenario "
+                       "controls to see it.")
+        elif not ai.api_key_available():
+            st.caption("Claude can write a short plain-English summary of this forecast for your exec readout. "
+                       "To turn it on, add ANTHROPIC_API_KEY to a .env file in the project folder, then restart "
+                       "the dashboard.")
+        else:
+            st.caption("Sends this forecast's results to Anthropic's API: product names, dollar amounts, dates and "
+                       "member IDs, never personal names. Each summary uses a few cents of your API credits.")
+            if st.button("Write summary with Claude", icon=":material/auto_awesome:", key="ai_write"):
+                _write_summary()
+
+
 # --------------------------------------------------------------------------------------
 # Overview — the exec readout
 # --------------------------------------------------------------------------------------
 with tab_overview:
+    summary_panel()
     left, right = st.columns([7, 5])
     with left, st.container(key="sr-panel-verdict", height="stretch"):
         st.html(ui.verdict_panel(P, K, as_of, colors))
@@ -239,7 +291,8 @@ with tab_products:
                 st.markdown(":orange[:material/call_split:] **Context-Switching Risk:** " + "; ".join(items))
             if p["rolloff"]:
                 items = [f"{names.get(r['member_id'], r['member_id'])} ({r['role']}) ends "
-                         f"{r['contract_end_date']:%b %d}, {r['share_of_burn_pct']:.0f}% of burn" for r in p["rolloff"]]
+                         f"{r['contract_end_date']:%b %d}{' (inside the cliff buffer)' if r.get('in_buffer') else ''}, "
+                         f"{r['share_of_burn_pct']:.0f}% of burn" for r in p["rolloff"]]
                 st.markdown(":red[:material/person_remove:] **Contractor Roll-Off / Turnover Risk:** " + "; ".join(items))
             st.markdown("**Recommended actions**")
             st.markdown("\n".join(f"1. {act}" for act in p["actions"]))
@@ -339,10 +392,10 @@ with tab_reports, st.container(key="sr-panel-reports"):
                    "the baseline for this client's next \"What changed\" summary.")
     with st.container(horizontal=True):
         if not DEMO_MODE and st.button("Write reports", type="primary", icon=":material/save:", key="write_reports_tab"):
-            paths = fe.write_outputs(result, bundle, output_dir)
+            paths = fe.write_outputs(result, bundle, output_dir, summary_text)
             st.toast(f"Saved {paths['report'].name} and {paths['forecast'].name} to {output_dir}",
                      icon=":material/check_circle:")
-        st.download_button("Download Markdown brief", fe.render_markdown_report(result, bundle),
+        st.download_button("Download Markdown brief", fe.render_markdown_report(result, bundle, summary_text),
                            file_name=fe.REPORT_FILENAME, mime="text/markdown", icon=":material/description:")
         st.download_button("Download forecast CSV", fe.forecast_table(result).to_csv(index=False),
                            file_name=fe.FORECAST_FILENAME, mime="text/csv", icon=":material/table_view:")
