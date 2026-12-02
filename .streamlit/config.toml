@@ -1,0 +1,25 @@
+# SprintRunway look: Apple-style light theme. Layout and component styling live in src/ui.py.
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+# SF Pro on Mac, iPhone and iPad (Apple's system font); Inter, the closest open match, everywhere else.
+font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap, sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Inter, sans-serif"
+baseFontSize = 15
+primaryColor = "#0071e3"
+backgroundColor = "#f5f5f7"
+secondaryBackgroundColor = "#f2f2f5"
+textColor = "#1d1d1f"
+linkColor = "#0066cc"
+borderColor = "#e3e3e8"
+showWidgetBorder = true
+baseRadius = "10px"
+buttonRadius = "full"
+greenColor = "#0ca30c"
+redColor = "#d03b3b"
+orangeColor = "#dc9a00"
+blueColor = "#2a78d6"
+chartCategoricalColors = ["#d03b3b", "#dc9a00", "#0ca30c", "#0b6b35", "#2a78d6", "#5fa2ec"]

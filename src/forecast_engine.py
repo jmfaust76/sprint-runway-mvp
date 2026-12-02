@@ -41,6 +41,9 @@ TIER_ORDER = {"Critical": 0, "Warning": 1, "Insufficient Data": 2, "Healthy": 3}
 # Hard cap on day-by-day simulation so a near-zero burn cannot loop forever.
 SIMULATION_HORIZON_DAYS = 3 * 365
 
+# Leadership should decide renew / convert / release this long before the first contractor roll-off.
+ROLLOFF_DECISION_LEAD = timedelta(weeks=2)
+
 BUDGET_COLUMNS = [
     "product_id", "product_name", "period_start", "period_end",
     "total_annual_budget", "remaining_budget", "remaining_backlog_points",
@@ -677,7 +680,7 @@ def recommend_actions(p: dict, cfg: ForecastConfig) -> list[str]:
     if p["rolloff"]:
         first = p["rolloff"][0]["contract_end_date"]
         ids = ", ".join(r["member_id"] for r in p["rolloff"])
-        decide_by = first - timedelta(weeks=2)
+        decide_by = first - ROLLOFF_DECISION_LEAD
         acts.append(f"Leadership: decide renew / convert / release for {ids} by {decide_by:%b %d} "
                     f"(first roll-off {first:%b %d}); schedule knowledge-transfer sessions now.")
     if not pd.isna(p["base_unfunded_points"]) and p["base_unfunded_points"] > 0:

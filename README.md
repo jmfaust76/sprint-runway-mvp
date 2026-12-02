@@ -32,7 +32,7 @@ pip install -r requirements.txt
 streamlit run src/app.py
 ```
 
-The sidebar has controls for the as-of date, cliff buffer, Slip multiplier, scenario assumptions, the **Honor Contract End Dates** toggle and a **Client** picker (see [Client folders](#client-folders)). Edits to the input files are picked up the next time you interact with or reload the page.
+The top bar has a **Client** picker (see [Client folders](#client-folders)), a **Scenario** button with the as-of date, cliff buffer, Slip multiplier, scenario assumptions and the **Honor Contract End Dates** toggle, and **Write reports**. The page is split into four tabs: **Overview** (the exec readout), **Products** (details and recommended actions), **Changes** (what moved since the last export, data notes, assumptions) and **Reports** (downloads). It works on desktop and phone screens. Edits to the input files are picked up the next time you interact with or reload the page.
 
 **Command line.** This writes a Markdown brief and a forecast CSV to `output/`:
 
@@ -72,7 +72,7 @@ Keep each client's data in its own folder, **outside this repo**. Real budgets a
     output/               # created automatically: brief, forecast CSV, "What Changed" baseline
 ```
 
-- **Dashboard:** pick the client from the **Client** drop-down in the sidebar. A "Client: …" label at the top shows whose numbers are on screen. **Write reports** saves to that client's `output/`, so clients never overwrite each other.
+- **Dashboard:** pick the client from the **Client** drop-down in the top bar; it always shows whose numbers are on screen. **Write reports** saves to that client's `output/`, so clients never overwrite each other.
 - **Command line:**
 
   ```bash
@@ -109,7 +109,7 @@ Every assumption in effect is printed in the dashboard and in the brief.
 
 ## Outputs
 
-- **Dashboard** (`src/app.py`): KPI cards, a remaining-budget runway chart (Base vs. Slip), FTE vs. contractor burn, a per-product risk table, product details with recommended actions, and a "What Changed" summary against the last export.
+- **Dashboard** (`src/app.py`): a portfolio verdict with headline numbers, a "What happens when" timeline of decisions and run-out dates, a card per product with a runway bar, a remaining-budget chart (Base vs. Slip), FTE vs. contractor burn, product details with recommended actions, a per-product numbers table, and a "What changed" summary against the last export.
 - **`output/runway_and_risk_report.md`:** an executive brief.
 - **`output/team_runway_forecast.csv`:** a machine-readable table with one row per product per scenario.
 
@@ -127,7 +127,9 @@ Exports identify people **only by `member_id`**. Names appear only in the local 
 ```text
 src/
   forecast_engine.py   # loaders, validation, forecasting math, exporters, CLI
-  app.py               # Streamlit + Plotly dashboard
+  app.py               # Streamlit dashboard: controls, caching and layout
+  ui.py                # dashboard look: CSS, HTML pieces and the Plotly runway chart
+.streamlit/config.toml # theme (Apple SF Pro font, colors)
 data/                  # fictional sample inputs
 templates/             # blank input workbook and CSVs + fill-in guide
 scripts/
