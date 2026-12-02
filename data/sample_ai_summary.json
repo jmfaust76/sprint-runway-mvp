@@ -1,0 +1,9 @@
+{
+  "text": "Two of four products are at risk before the December 31, 2026 budget period end. Provider Directory & Search (PROD-GAMMA) runs out on Dec 29 at normal pace, leaving a $2,857 shortfall. If work slips, it runs out Dec 23 with a $17,829 shortfall. Member Portal & Self-Service (PROD-ALPHA) holds to Jan 5, 2027 with $13,429 left, but runs out Dec 28 with a $7,486 shortfall if work slips. Claims & Billing Automation and Analytics & Reporting Hub are healthy, with $330,429 left over between them at period end.\n\nDecisions needed:\n- By Dec 1: renew, convert or release EMP-11, EMP-12 and EMP-03 on PROD-GAMMA (first roll-off Dec 15).\n- By Dec 4: renew, convert or release EMP-02, EMP-03 and EMP-04 on PROD-ALPHA (first roll-off Dec 18).\n- Before Dec 23: approve at least $2,857 in bridge funding for PROD-GAMMA ($17,829 if work slips) or start a controlled ramp-down, and pre-approve a $7,486 contingency for PROD-ALPHA.\n- By Dec 31: confirm carry-over rules for the $195,143 and $135,286 surpluses, or reallocate them to at-risk products.",
+  "ok": true,
+  "problems": [],
+  "model": "claude-opus-5-5",
+  "facts_hash": "4e94d88c7ed6eb7b",
+  "created_at_utc": "2026-12-02T06:09:52+00:00",
+  "request_id": "req_011ChcQEDRrd5kd8oh76KFp2"
+}
