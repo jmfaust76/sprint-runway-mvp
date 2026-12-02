@@ -14,15 +14,27 @@ Your goal is to connect Agile delivery signals (velocity, throughput, carryover/
   1. A local interactive Streamlit + Plotly web dashboard (`src/app.py`) with data-freshness timestamps and scenario controls.
   2. Structured exports in `/output`: an executive Markdown brief (`runway_and_risk_report.md`) and a machine-readable forecast table (`team_runway_forecast.csv`).
 - **Stage 2 Ready:** Keep data ingestion modular behind clean loader functions so CSV/Google Sheet readers can later extend to scheduled Jira Cloud / Azure DevOps REST API syncs (hourly/daily) without rewriting forecasting math.
+- **Dashboard & Output Requirements:** The dashboard and the brief must show:
+  - Four headline KPIs: total remaining budget, portfolio weekly burn (FTE vs. contractor), products at cliff risk, and unfunded backlog points (Base / Slip).
+  - Per-product detail comparing Base and Slip: depletion dates, gap at `period_end`, runway against `period_end` and the cliff buffer, and any contractor decision date.
+  - Recommended PO / Leadership actions per product.
+  - A **What Changed / Executive Delta Summary** against the previous export (per client).
+  - Data issues and freshness warnings surfaced as found, never silently filled in.
 - **Export Privacy Rule:** Exported files (`output/*.md`, `output/*.csv`) MUST use `member_id` only and never include personal employee or contractor names. Full names may appear only in the local interactive dashboard UI.
 
 ## 4. Core Forecasting Math & Risk Guardrails
-For each product/squad as of the configured `--as-of-date`:
+For each product/squad as of the configured `--as-of-date` (defaults to today):
+- **Defaults & Cost Split:** When `weekly_hours` or `sprint_length_weeks` is blank, use 40 hours/week and 2-week sprints and log each use as an assumption. Track FTE and contractor burn separately and report the contractor share of burn.
 - **Burn & Scenario Runway Projections:**
-  - **Base Case:** Current weekly/sprint burn rate and trailing velocity/throughput adjusted for carryover/rework drag.
+  - **Base Case:** Current weekly/sprint burn rate and trailing velocity/throughput adjusted for carryover/rework drag: net velocity = velocity × (1 − carryover %) × (1 − rework %), each rate capped at 95%.
   - **Optimistic Case:** Burn rate equal to Base (same depletion date), with +10% velocity upside and 50% lower carryover/rework drag to show scope-fit upside.
-  - **Slip / Rework Risk Case:** Applies the configurable slip/rework multiplier (default `1.20x`) to weekly burn (modeling surge/backfill cost) plus +20% drag on net velocity.
+  - **Slip / Rework Risk Case:** Applies the configurable slip/rework multiplier (default `1.20x`) to weekly burn (modeling surge/backfill cost) and raises the carryover and rework rates by 20% each (rate × 1.20, default `slip_drag_increase` 0.20) before computing net velocity. This is not a flat 20% cut to net velocity.
   - Compute exact **Projected Depletion Date** and **Runway Variance (Days/Weeks)** relative to `period_end`.
+- **Risk Tiers** (cliff buffer defaults to 4 weeks after `period_end`):
+  - **Critical:** the Base case runs out before `period_end`.
+  - **Warning:** the Slip case runs out before `period_end`, or the Base case runs out inside the cliff buffer.
+  - **Healthy:** the Base case lasts past `period_end` plus the buffer, and the Slip case lasts past `period_end`.
+  - **Insufficient Data:** budget, burn or `period_end` is missing; never guess a tier.
 - **Contractor Roll-Off & Turnover Cliff Signals:**
   - Explicitly evaluate `contract_end_date` in `roster_allocations.csv`. When any contractor's `contract_end_date` precedes `period_end` (or falls within the cliff buffer), raise an explicit **Contractor Roll-Off / Knowledge-Loss Risk Flag**.
   - Keep burn flat through `period_end` by default (assuming backfill/extension cost), while supporting an optional toggle (`Honor Contract End Dates`) to model headcount drop-off.
