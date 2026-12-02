@@ -30,9 +30,9 @@ def _html(at: AppTest) -> str:
 def test_app_renders_all_tabs(monkeypatch):
     at = _run(monkeypatch)
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Overview", "Products", "Changes", "Reports"]
+    assert [t.label for t in at.tabs] == ["Leadership", "Details", "Products", "Changes", "Reports"]
     html = _html(at)
-    assert "Portfolio runway" in html and "What happens when" in html and "Weekly burn" in html
+    assert "Decisions needed" in html and "Portfolio runway" in html and "What happens when" in html and "Weekly burn" in html
     assert any(b.key == "write_reports" for b in at.button)
 
 

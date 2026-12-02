@@ -1,0 +1,238 @@
+"""Private client pages: who may sign in, where each client's uploads live, and processing an upload.
+
+A client signs in with their work email, uploads the filled-in workbook, and gets their own dashboard,
+brief and Claude summary within about a minute. Each client only ever sees their own folder.
+
+Storage is behind the `Store` interface so it can move to a hosted service without touching the app.
+`LocalStore` keeps everything in one folder (default ~/sprintrunway-portal, never inside the repo):
+
+    clients.json                     access list: client id -> name, allowed emails
+    <client_id>/uploads/<stamp>.xlsx  every upload, kept for history
+    <client_id>/uploads.json          upload log (who, when, file, outcome, what changed)
+    <client_id>/output/               brief, forecast CSV, snapshot, Claude summary (per engine/ai rules)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+import ai_summary as ai
+import forecast_engine as fe
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+DEFAULT_PORTAL_DIR = Path("~/sprintrunway-portal").expanduser()
+
+
+@dataclass
+class Client:
+    client_id: str
+    name: str
+    emails: list[str] = field(default_factory=list)
+    created_at_utc: str = ""
+
+
+@dataclass
+class Upload:
+    upload_id: str
+    filename: str
+    uploaded_by: str
+    uploaded_at_utc: str
+    path: str
+    products: int = 0
+    at_risk: int = 0
+    changes: list[str] = field(default_factory=list)
+    summary_status: str = ""          # "written", "rejected", "skipped: <reason>", "failed: <reason>"
+
+
+class PortalError(Exception):
+    """A problem to show the person as-is (bad file, unknown client, …)."""
+
+
+def slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    if not s:
+        raise PortalError("Give the client a name with at least one letter or number.")
+    return s[:40]
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def parse_emails(text: str) -> list[str]:
+    emails = [normalize_email(e) for e in re.split(r"[,\s;]+", text or "") if e.strip()]
+    bad = [e for e in emails if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e)]
+    if bad:
+        raise PortalError(f"These don't look like email addresses: {', '.join(bad)}")
+    return sorted(set(emails))
+
+
+class Store(Protocol):
+    def clients(self) -> list[Client]: ...
+    def save_client(self, client: Client) -> None: ...
+    def remove_client(self, client_id: str) -> None: ...
+    def uploads(self, client_id: str) -> list[Upload]: ...
+    def add_upload(self, client_id: str, filename: str, data: bytes, uploaded_by: str) -> Upload: ...
+    def update_upload(self, client_id: str, upload: Upload) -> None: ...
+    def remove_upload(self, client_id: str, upload: Upload) -> None: ...
+    def output_dir(self, client_id: str) -> Path: ...
+    def delete_client_data(self, client_id: str) -> None: ...
+
+
+class LocalStore:
+    def __init__(self, root: str | Path = DEFAULT_PORTAL_DIR):
+        self.root = Path(root).expanduser()
+        if self.root.resolve().is_relative_to(fe.PROJECT_ROOT.resolve()):
+            raise PortalError(f"The portal folder ({self.root}) is inside the project repo. Put it outside the "
+                              "repo so client data can never be committed or pushed.")
+
+    # -- access list
+    def _clients_file(self) -> Path:
+        return self.root / "clients.json"
+
+    def clients(self) -> list[Client]:
+        try:
+            data = json.loads(self._clients_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [Client(**c) for c in data]
+
+    def _write_clients(self, clients: list[Client]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = self._clients_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps([asdict(c) for c in clients], indent=2), encoding="utf-8")
+        tmp.replace(self._clients_file())
+
+    def save_client(self, client: Client) -> None:
+        others = [c for c in self.clients() if c.client_id != client.client_id]
+        taken = {e for c in others for e in c.emails}
+        clash = sorted(set(client.emails) & taken)
+        if clash:
+            raise PortalError(f"Already set up for another client: {', '.join(clash)}")
+        if not client.created_at_utc:
+            client.created_at_utc = _now()
+        self._write_clients(sorted(others + [client], key=lambda c: c.name.lower()))
+
+    def remove_client(self, client_id: str) -> None:
+        self._write_clients([c for c in self.clients() if c.client_id != client_id])
+
+    # -- uploads
+    def _dir(self, client_id: str) -> Path:
+        d = self.root / slug(client_id)
+        (d / "uploads").mkdir(parents=True, exist_ok=True, mode=0o700)
+        return d
+
+    def uploads(self, client_id: str) -> list[Upload]:
+        try:
+            data = json.loads((self._dir(client_id) / "uploads.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [Upload(**u) for u in data]
+
+    def _write_uploads(self, client_id: str, uploads: list[Upload]) -> None:
+        f = self._dir(client_id) / "uploads.json"
+        f.write_text(json.dumps([asdict(u) for u in uploads], indent=2), encoding="utf-8")
+
+    def add_upload(self, client_id: str, filename: str, data: bytes, uploaded_by: str) -> Upload:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        path = self._dir(client_id) / "uploads" / f"{stamp}.xlsx"
+        path.write_bytes(data)
+        os.chmod(path, 0o600)
+        up = Upload(upload_id=stamp, filename=Path(filename).name, uploaded_by=uploaded_by,
+                    uploaded_at_utc=_now(), path=str(path))
+        self._write_uploads(client_id, self.uploads(client_id) + [up])
+        return up
+
+    def update_upload(self, client_id: str, upload: Upload) -> None:
+        self._write_uploads(client_id, [upload if u.upload_id == upload.upload_id else u
+                                        for u in self.uploads(client_id)])
+
+    def remove_upload(self, client_id: str, upload: Upload) -> None:
+        Path(upload.path).unlink(missing_ok=True)
+        self._write_uploads(client_id, [u for u in self.uploads(client_id) if u.upload_id != upload.upload_id])
+
+    def output_dir(self, client_id: str) -> Path:
+        d = self._dir(client_id) / "output"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return d
+
+    def delete_client_data(self, client_id: str) -> None:
+        d = self.root / slug(client_id)
+        if d.is_dir():
+            shutil.rmtree(d)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------------------
+# Who is this person?
+# --------------------------------------------------------------------------------------
+def admin_emails() -> set[str]:
+    return set(parse_emails(os.environ.get("SPRINTRUNWAY_ADMINS", "")))
+
+
+def client_for(store: Store, email: str) -> Client | None:
+    email = normalize_email(email)
+    return next((c for c in store.clients() if email in c.emails), None)
+
+
+def latest_upload(store: Store, client_id: str) -> Upload | None:
+    ups = store.uploads(client_id)
+    return ups[-1] if ups else None
+
+
+# --------------------------------------------------------------------------------------
+# Processing an upload: check it, keep it, forecast it, write the brief and the Claude summary
+# --------------------------------------------------------------------------------------
+def process_upload(store: Store, client: Client, filename: str, data: bytes, uploaded_by: str,
+                   cfg: fe.ForecastConfig, write_summary: bool = True, claude_client=None) -> Upload:
+    """Raises PortalError (nothing saved) when the file can't be used."""
+    if not filename.lower().endswith(".xlsx"):
+        raise PortalError("Please upload the SprintRunway template as an .xlsx file.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise PortalError("That file is over 10 MB. The template should be much smaller; check it's the right file.")
+    if not data:
+        raise PortalError("That file is empty.")
+
+    up = store.add_upload(client.client_id, filename, data, uploaded_by)
+    try:
+        bundle = fe.load_all(fe.ExcelSource(up.path), cfg)
+    except fe.InputSourceError as exc:
+        store.remove_upload(client.client_id, up)
+        raise PortalError(f"We couldn't use this file: {exc}") from exc
+
+    out = store.output_dir(client.client_id)
+    result = fe.run_forecast(bundle, cfg, out)          # compares with the previous upload's snapshot
+    up.products = int(result.kpis["product_count"])
+    up.at_risk = int(result.kpis["products_at_cliff_risk"])
+    up.changes = list(result.delta_summary)
+
+    summary_text = None
+    if not write_summary:
+        up.summary_status = "skipped: turned off"
+    elif claude_client is None and not ai.api_key_available():
+        up.summary_status = "skipped: no API key"
+    else:
+        try:
+            s = ai.write_summary(result, client=claude_client)
+            if s.ok:
+                ai.save_summary(s, out / ai.SUMMARY_FILENAME)
+                summary_text = s.text
+                up.summary_status = "written"
+            else:
+                up.summary_status = "rejected"
+        except ai.SummaryError as exc:
+            up.summary_status = f"failed: {exc}"
+    fe.write_outputs(result, bundle, out, summary_text)  # brief + CSV + snapshot for next time
+    store.update_upload(client.client_id, up)
+    return up
+

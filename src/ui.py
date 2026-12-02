@@ -139,6 +139,22 @@ div[class*="st-key-sr-panel"] {{
 .sr-chart-legend span {{ display: inline-flex; align-items: center; gap: 6px; }}
 .sr-box {{ display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 4px; }}
 
+/* leadership view */
+.sr-lead-head {{ margin: 6px 0 0; font-size: 34px; line-height: 1.12; font-weight: 600; letter-spacing: -0.026em; color: {INK}; max-width: 24em; text-wrap: balance; }}
+.sr-lead-nums {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }}
+.sr-lead-num {{ padding: 16px 18px; border-radius: 14px; background: {PAGE}; display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
+.sr-lead-num b {{ font-size: 28px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; color: {INK}; }}
+.sr-decisions {{ margin: 14px 0 0; padding: 0 !important; list-style: none; display: flex; flex-direction: column; gap: 10px; }}
+.sr-decisions li {{ margin: 0 !important; display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px 16px; border-radius: 12px; background: {ACCENT_SOFT}; }}
+.sr-decisions .sr-when {{ font-size: 15px; font-weight: 600; color: {ACCENT_TEXT}; }}
+.sr-decisions .sr-when.sr-late {{ color: {CRIT}; }}
+.sr-decisions .sr-what {{ font-size: 16px; line-height: 1.45; color: {INK}; }}
+.sr-rows {{ margin-top: 12px; display: flex; flex-direction: column; }}
+.sr-row {{ display: grid; grid-template-columns: 130px minmax(0, 1.1fr) minmax(0, 2fr); gap: 16px; align-items: center; padding: 16px 0; border-top: 1px solid {LINE}; }}
+.sr-row-name b {{ display: block; font-size: 17px; font-weight: 600; color: {INK}; }}
+.sr-row-date {{ font-size: 20px; font-weight: 600; letter-spacing: -0.015em; color: {INK}; }}
+.sr-row-say {{ font-size: 16px; line-height: 1.45; color: {INK}; }}
+
 /* ---------- phones ---------- */
 @media (max-width: 640px) {{
   [data-testid="stMainBlockContainer"] {{ padding: 0 16px 32px; }}
@@ -156,6 +172,10 @@ div[class*="st-key-sr-panel"] {{
   .sr-status > div + div {{ padding-left: 12px; }}
   .sr-status-count {{ font-size: 22px; }}
   .sr-hide-sm {{ display: none; }}
+  .sr-lead-head {{ font-size: 26px; }}
+  .sr-lead-nums {{ grid-template-columns: 1fr; }}
+  .sr-row {{ grid-template-columns: 1fr; gap: 6px; }}
+  .sr-decisions li {{ grid-template-columns: 1fr; gap: 4px; }}
   .sr-card {{ padding: 16px; }}
   .sr-big {{ font-size: 28px; }}
   .sr-tl li {{ grid-template-columns: 52px 14px minmax(0, 1fr); }}
@@ -373,14 +393,14 @@ def verdict_panel(P: pd.DataFrame, K: dict, as_of: date, colors: dict[str, str])
         ("Money left", money(K["total_remaining_budget"]),
          segbar([(num(p["remaining_budget"]), colors[p["product_id"]]) for _, p in P.iterrows()], "Money left by product"),
          f"{risk_names} hold{'s' if len(risk) == 1 else ''} {money(risk_money)}" if len(risk) else "No product is at risk"),
-        ("Weekly burn", money(burn),
+        ("Spending per week", money(burn),
          segbar([(fte, FTE), (contr, CONTRACTOR)], f"FTE {money(fte)}, contractors {money(contr)}"),
          f"{contr / burn * 100:.0f}% goes to contractors" if burn else "No burn recorded"),
-        ("At risk", f"{n_risk} of {n}",
+        ("Products at risk", f"{n_risk} of {n}",
          segbar([(1, TIER_COLOR.get(t, NODATA)) for t in P["risk_tier"]], "Products by status"),
          ", ".join(f"{int(tier_counts[t])} {TIER_LABEL[t].lower()}" for t in ("Critical", "Warning", "Insufficient Data")
                    if tier_counts.get(t, 0)) or "None"),
-        ("Backlog that won’t fit", f"{unfunded:,.0f} pts",
+        ("Work that won’t get done", f"{unfunded:,.0f} pts",
          segbar([(backlog - unfunded, BLUE), (unfunded, CRIT)], "Backlog that fits vs. won't fit"),
          f"of {backlog:,.0f} left. {K['slip_unfunded_backlog_points']:,.0f} if work slips."),
     ]
@@ -696,3 +716,99 @@ def runway_figure(traj: pd.DataFrame, P: pd.DataFrame, colors: dict[str, str], a
         yaxis=dict(range=[0, top], tickvals=ticks, ticktext=[_money_tick(t) for t in ticks], automargin=True, **grid),
     )
     return fig
+
+
+# --------------------------------------------------------------------------------------
+# Leadership view: one sentence, the decisions, one plain row per product
+# --------------------------------------------------------------------------------------
+def headline(P: pd.DataFrame, K: dict) -> str:
+    n, n_risk = int(K["product_count"]), int(K["products_at_cliff_risk"])
+    pes = period_ends(P)
+    when = md(pes[0]) if len(pes) == 1 else "their budget period ends"
+    if n_risk == 0:
+        return f"All {n} products have enough money to reach {when}."
+    return f"{n_risk} of {n} products may run out of money before {when}."
+
+
+def decisions(P: pd.DataFrame, as_of: date) -> list[tuple[date | None, str]]:
+    """Dated leadership decisions, straight from the forecast. Undated ones sort last."""
+    out: list[tuple[date | None, str]] = []
+    for _, p in P.iterrows():
+        pid = short(p["product_id"])
+        dec = decision(p)
+        if dec:
+            d, ids = dec
+            out.append((d, f"Renew, convert or release {plural(len(ids), 'contractor')} on {pid} "
+                           f"({escape(', '.join(ids))})."))
+        base_gap, slip_gap = num(p["base_gap_at_period_end"]), num(p["slip_gap_at_period_end"])
+        dep, slip = as_date(p["base_depletion_date"]), as_date(p["slip_depletion_date"])
+        if p["risk_tier"] == "Critical" and base_gap is not None and base_gap < 0:
+            out.append((dep, f"Approve {money(-base_gap)} to keep {pid} running to the period end, "
+                             f"or plan a controlled wind-down."))
+        elif p["risk_tier"] == "Warning" and slip_gap is not None and slip_gap < 0:
+            out.append((slip, f"Set aside {money(-slip_gap)} for {pid} in case work slips."))
+    healthy = P[P["risk_tier"] == "Healthy"]
+    surplus = healthy["base_gap_at_period_end"].clip(lower=0).sum(skipna=True)
+    pes = period_ends(P)
+    if len(healthy) and surplus > 0:
+        out.append((pes[-1] if pes else None, f"Decide where the {money(surplus)} left over in healthy products goes: "
+                                               f"carry it over or move it to an at-risk product."))
+    return sorted(out, key=lambda x: (x[0] is None, x[0] or date.max))
+
+
+def leadership_top(P: pd.DataFrame, K: dict, as_of: date) -> str:
+    decs = decisions(P, as_of)
+    first = next((d for d, _ in decs if d is not None), None)
+    risk = at_risk(P)
+    nums = [
+        ("Money left", money(K["total_remaining_budget"])),
+        ("Products at risk", f"{int(K['products_at_cliff_risk'])} of {int(K['product_count'])}"),
+        ("First decision due", ("overdue" if first < as_of else md(first)) if first else "None"),
+    ]
+    cells = "".join(f'<div class="sr-lead-num"><span class="sr-muted">{k}</span><b>{v}</b></div>' for k, v in nums)
+    sub = ""
+    if len(risk):
+        sub = (f'<p class="sr-support">At-risk: {", ".join(short(x) for x in risk["product_id"])}. '
+               f'Decisions and dates are below.</p>')
+    return f'{panel_head("The headline")}<p class="sr-lead-head">{headline(P, K)}</p>{sub}<div class="sr-lead-nums">{cells}</div>'
+
+
+def decisions_panel(P: pd.DataFrame, as_of: date) -> str:
+    decs = decisions(P, as_of)
+    if not decs:
+        return f'{panel_head("Decisions needed")}<p class="sr-support">No decisions are needed right now.</p>'
+    items = []
+    for d, what in decs:
+        late = d is not None and d < as_of
+        when = "Overdue" if late else (f"By {md(d)}" if d else "Soon")
+        items.append(f'<li><span class="sr-when{" sr-late" if late else ""}">{when}</span><span class="sr-what">{what}</span></li>')
+    right = '<span class="sr-muted">Soonest first</span>'
+    return f'{panel_head("Decisions needed", right)}<ol class="sr-decisions">{"".join(items)}</ol>'
+
+
+def product_rows(P: pd.DataFrame) -> str:
+    rows = []
+    for _, p in P.iterrows():
+        tier, pid = p["risk_tier"], short(p["product_id"])
+        pe, dep, slip = as_date(p["period_end"]), as_date(p["base_depletion_date"]), as_date(p["slip_depletion_date"])
+        gap, slip_gap = num(p["base_gap_at_period_end"]), num(p["slip_gap_at_period_end"])
+        if tier == "Insufficient Data":
+            date_txt, say = "Can’t tell yet", "Some inputs are missing, so this product can’t be assessed. See the Changes tab."
+        elif tier == "Critical":
+            date_txt = f"Runs out {md(dep)}"
+            days = (pe - dep).days if pe and dep else None
+            say = (f"Runs out {plural(days, 'day')} before {md(pe)}. Needs {money(-gap)} more, or a controlled wind-down."
+                   if days is not None and gap is not None and gap < 0 else "Runs out before the period ends.")
+        elif tier == "Warning":
+            date_txt = f"Runs out {md(dep)}" if dep else "At risk"
+            say = (f"Fine at today’s pace, but runs out {md(slip)} if work slips"
+                   + (f" ({money(-slip_gap)} short)." if slip_gap is not None and slip_gap < 0 else ".")
+                   if slip and pe and slip < pe else "Runs out soon after the period ends.")
+        else:
+            date_txt = f"Funded to {md(dep)}" if dep else f"Funded past {md(pe)}"
+            say = f"On track, with {money(gap)} left at {md(pe)}." if gap is not None and pe else "On track."
+        rows.append(f'<div class="sr-row"><div>{chip(tier)}</div><div class="sr-row-name"><b>{pid}</b>'
+                    f'<span class="sr-muted">{escape(str(p["product_name"]))}</span></div>'
+                    f'<div><div class="sr-row-date">{date_txt}</div><div class="sr-row-say">{say}</div></div></div>')
+    right = '<span class="sr-muted">Riskiest first</span>'
+    return f'{panel_head("Products at a glance", right)}<div class="sr-rows">{"".join(rows)}</div>'

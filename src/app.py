@@ -22,13 +22,13 @@ import streamlit as st
 
 import ai_summary as ai
 import forecast_engine as fe
+import portal as pt
 import ui
 
 st.set_page_config(page_title="SprintRunway", page_icon="📉", layout="wide", initial_sidebar_state="collapsed")
 st.html(ui.CSS)
 
 DEFAULT_AS_OF = date(2026, 11, 21)
-REPO_URL = "https://github.com/jmfaust76/sprint-runway-mvp"
 TIER_TABLE_LABEL = {"Critical": "🔴 Critical", "Warning": "🟠 Warning", "Healthy": "🟢 Healthy",
                     "Insufficient Data": "🟣 No data"}
 TIER_MD = {"Critical": ":red[:material/error:]", "Warning": ":orange[:material/warning:]",
@@ -87,23 +87,73 @@ def cached_trajectories(data_dir: str, output_dir: str, input_mtimes: tuple, sna
 
 
 # --------------------------------------------------------------------------------------
-# Top bar — brand, client, scenario, Write reports
+# Who is looking? Public demo, you on your Mac, a signed-in client, or you as admin.
+# --------------------------------------------------------------------------------------
+def _auth_configured() -> bool:
+    try:
+        return "auth" in st.secrets
+    except Exception:  # no secrets file
+        return False
+
+
+AUTH_READY = _auth_configured()
+DEV_USER = pt.normalize_email(os.environ.get("SPRINTRUNWAY_DEV_USER", ""))   # local testing only; never a secret
+PORTAL_ON = AUTH_READY or bool(DEV_USER)
+MANAGE_CHOICE = "Manage clients"
+TEMPLATE_PATH = fe.PROJECT_ROOT / "templates" / "sprintrunway_inputs.xlsx"
+
+
+def _signed_in_email() -> str:
+    if DEV_USER:
+        return DEV_USER
+    if AUTH_READY and st.user.is_logged_in:
+        return pt.normalize_email(st.user.get("email", ""))
+    return ""
+
+
+try:
+    store = pt.LocalStore(os.environ.get("SPRINTRUNWAY_PORTAL_DIR", pt.DEFAULT_PORTAL_DIR)) if PORTAL_ON else None
+except pt.PortalError as exc:
+    st.error(str(exc))
+    st.stop()
+EMAIL = _signed_in_email() if PORTAL_ON else ""
+IS_ADMIN = bool(EMAIL) and EMAIL in pt.admin_emails()
+PORTAL_CLIENT = pt.client_for(store, EMAIL) if EMAIL and not IS_ADMIN else None
+if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None:
+    st.html(ui.CSS)
+    with st.container(key="sr-panel-unknown"):
+        st.html(ui.panel_head("Almost there"))
+        st.markdown(f"You're signed in as **{EMAIL}**, but this email isn't set up for a SprintRunway page yet. "
+                    "Reply to the email you got from us, or ask your contact to add this address.")
+        if AUTH_READY:
+            st.button("Sign out", on_click=st.logout, key="signout_unknown")
+    st.stop()
+
+# --------------------------------------------------------------------------------------
+# Top bar — brand, client, scenario, upload / Write reports, sign-in
 # --------------------------------------------------------------------------------------
 write_clicked = False
+view_client: pt.Client | None = PORTAL_CLIENT     # the portal client whose page is showing
 with st.container(horizontal=True, vertical_alignment="center", gap="medium", key="sr-topbar"):
     st.html(ui.brand(), width="content")
-    if DEMO_MODE:
+    if PORTAL_CLIENT:
+        st.html(f'<span class="sr-chip" style="background: #eef5fd">{ui.escape(PORTAL_CLIENT.name)}</span>',
+                width="content")
+        choice = PORTAL_CLIENT.name
+    elif DEMO_MODE and not IS_ADMIN:
         st.html('<span class="sr-chip" style="background: #eef5fd">Demo with sample data</span>', width="content")
         choice = SAMPLE_CHOICE
     else:
-        clients = _client_folders()
-        choice = st.selectbox("Client", [SAMPLE_CHOICE, *clients, CUSTOM_CHOICE], key="client",
-                              label_visibility="collapsed", width=240,
+        portal_names = {c.name: c for c in store.clients()} if IS_ADMIN else {}
+        local = [] if DEMO_MODE else [*_client_folders(), CUSTOM_CHOICE]
+        options = [SAMPLE_CHOICE, *([MANAGE_CHOICE] if IS_ADMIN else []), *portal_names, *local]
+        choice = st.selectbox("Client", options, key="client", label_visibility="collapsed", width=240,
                               help=f"Each folder in {CLIENTS_DIR} is one client, holding one .xlsx workbook "
-                                   "or the three CSVs.")
+                                   "or the three CSVs." + (" Portal clients upload their own." if IS_ADMIN else ""))
+        view_client = portal_names.get(choice)
     # Scenario controls apply to every tab.
     with st.popover("Scenario", icon=":material/tune:", key="scenario"):
-        as_of = st.date_input("As-of date", value=DEFAULT_AS_OF, key="as_of")
+        as_of = st.date_input("As-of date", value=date.today() if view_client else DEFAULT_AS_OF, key="as_of")
         buffer_weeks = st.slider("Cliff buffer (weeks)", 0, 12, 4, key="buffer_weeks")
         slip_mult = st.slider("Slip / rework burn multiplier", 1.00, 2.00, 1.20, 0.05, format="%.2fx", key="slip_mult")
         with st.expander("Advanced assumptions"):
@@ -115,12 +165,109 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium", ke
                                "so scope fit becomes an upper bound.")
         if st.button("Reload data", icon=":material/refresh:", key="reload"):
             st.cache_data.clear()
-    if not DEMO_MODE:
+    if view_client is not None:
+        with st.popover("Upload spreadsheet", icon=":material/upload:", key="upload_pop"):
+            upload_box = st.container()
+    if not DEMO_MODE and view_client is None and choice != MANAGE_CHOICE:
         write_clicked = st.button("Write reports", type="primary", key="write_reports",
                                   help="Save the Markdown brief and forecast CSV for this client. "
                                        "Exports use member IDs only, never names.")
+    if AUTH_READY and not DEV_USER:
+        if EMAIL:
+            st.button("Sign out", type="tertiary", on_click=st.logout, key="signout")
+        else:
+            st.button("Client sign-in", type="tertiary", icon=":material/login:", on_click=st.login, key="signin")
 
-if DEMO_MODE or choice == SAMPLE_CHOICE:
+CAN_WRITE = not DEMO_MODE and view_client is None     # local files only; portal briefs are written at upload
+
+
+def upload_panel(client: pt.Client, first_time: bool) -> None:
+    """Template download + upload. A good file is kept, forecast, briefed and summarized; a bad one is not kept."""
+    if first_time:
+        st.markdown(f"**Welcome, {client.name}.** Fill in the template, upload it here, and your leadership "
+                    "view and brief appear in about a minute.")
+    st.download_button("Download the blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
+                       icon=":material/download:", key=f"tmpl_{first_time}")
+    f = st.file_uploader("Upload your filled-in template (.xlsx)", type=["xlsx"], key=f"up_{first_time}")
+    st.caption("Your file is stored privately for your company only, so we can show what changed next time. "
+               "Claude writes the summary from your computed results (product names, amounts, dates, member IDs), "
+               "never people's names. You can delete your data at any time on the Reports tab.")
+    if f is None or st.session_state.get("processed_upload") == f.file_id:
+        return
+    with st.spinner("Reading your spreadsheet and writing your brief…"):
+        try:
+            up = pt.process_upload(store, client, f.name, f.getvalue(), EMAIL or "admin",
+                                   fe.ForecastConfig(as_of_date=date.today()))
+        except pt.PortalError as exc:
+            st.error(str(exc), icon=":material/error:")
+            return
+    st.session_state["processed_upload"] = f.file_id
+    st.session_state["upload_done"] = up.filename
+    st.rerun()
+
+
+def manage_clients() -> None:
+    """Admin page: add, edit and remove portal clients; see uploads."""
+    with st.container(key="sr-panel-manage"):
+        st.html(ui.panel_head("Clients", '<span class="sr-muted">Each email sees only its own company</span>'))
+        rows = []
+        for c in store.clients():
+            ups = store.uploads(c.client_id)
+            last = ups[-1] if ups else None
+            rows.append({"Client": c.name, "Emails": ", ".join(c.emails), "Uploads": len(ups),
+                         "Last upload (UTC)": last.uploaded_at_utc if last else "",
+                         "By": last.uploaded_by if last else "", "Summary": last.summary_status if last else ""})
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+        else:
+            st.caption("No clients yet. Add the first one below.")
+    with st.container(key="sr-panel-addclient"):
+        st.html(ui.panel_head("Add or update a client"))
+        with st.form("add_client", clear_on_submit=True):
+            name = st.text_input("Company name")
+            emails = st.text_area("Emails allowed to sign in (comma or line separated)")
+            if st.form_submit_button("Save client", type="primary"):
+                try:
+                    cid = pt.slug(name)
+                    existing = next((c for c in store.clients() if c.client_id == cid), None)
+                    store.save_client(pt.Client(client_id=cid, name=name.strip(), emails=pt.parse_emails(emails),
+                                                created_at_utc=existing.created_at_utc if existing else ""))
+                    st.success(f"Saved {name.strip()}. They can now sign in with those emails.")
+                except pt.PortalError as exc:
+                    st.error(str(exc))
+    if store.clients():
+        with st.container(key="sr-panel-removeclient"):
+            st.html(ui.panel_head("Remove a client"))
+            pick = st.selectbox("Client to remove", [c.name for c in store.clients()], key="rm_pick")
+            wipe = st.checkbox("Also delete all their uploaded files and briefs (can't be undone)", key="rm_wipe")
+            if st.button("Remove client", key="rm_go"):
+                c = next(c for c in store.clients() if c.name == pick)
+                store.remove_client(c.client_id)
+                if wipe:
+                    store.delete_client_data(c.client_id)
+                st.success(f"Removed {pick}" + (" and deleted their data." if wipe else "; their files are kept."))
+                st.rerun()
+
+
+if choice == MANAGE_CHOICE:
+    manage_clients()
+    st.stop()
+
+upload_record: pt.Upload | None = None
+if view_client is not None:
+    with upload_box:
+        upload_panel(view_client, first_time=False)
+    upload_record = pt.latest_upload(store, view_client.client_id)
+    if st.session_state.pop("upload_done", None):
+        st.toast("Your brief is ready.", icon=":material/check_circle:")
+    if upload_record is None:
+        with st.container(key="sr-panel-welcome"):
+            st.html(ui.panel_head("Get your brief"))
+            upload_panel(view_client, first_time=True)
+        st.stop()
+    data_dir, client_name = Path(upload_record.path), view_client.name
+    output_dir = store.output_dir(view_client.client_id)
+elif DEMO_MODE or choice == SAMPLE_CHOICE:
     data_dir, client_name = fe.DEFAULT_DATA_DIR, SAMPLE_CHOICE
 elif choice == CUSTOM_CHOICE:
     data_dir = Path(st.text_input("Folder or .xlsx file", str(fe.DEFAULT_DATA_DIR), key="custom_dir")).expanduser()
@@ -130,10 +277,11 @@ elif choice == CUSTOM_CHOICE:
                    "and pushed to the public GitHub repo.")
 else:
     data_dir, client_name = CLIENTS_DIR / choice, choice
-if not DEMO_MODE and _inside_repo(CLIENTS_DIR):
+if not DEMO_MODE and view_client is None and _inside_repo(CLIENTS_DIR):
     st.warning(f"The clients folder ({CLIENTS_DIR}) is inside the project repo, so it's ignored. "
                "Move it outside the repo so client data can't be committed or pushed.")
-output_dir = fe.default_output_dir(data_dir)
+if view_client is None:
+    output_dir = fe.default_output_dir(data_dir)
 
 # --------------------------------------------------------------------------------------
 # Info strip (filled in once the forecast has loaded)
@@ -160,9 +308,9 @@ P, K = result.products, result.kpis
 synced = [t for t in P["last_synced_utc"] if t is not None and not pd.isna(t)]
 strip_slot.html(ui.info_strip(as_of, P, max(synced) if synced else None))
 
-if DEMO_MODE:
-    st.info(f"**Demo with fictional sample data.** To use your own data, run SprintRunway locally; "
-            f"see the [README on GitHub]({REPO_URL}).", icon=":material/science:")
+if DEMO_MODE and view_client is None:
+    st.info("**This is a demo with a fictional company.** Want this for your own teams? "
+            "Send us one spreadsheet and get your brief in minutes.", icon=":material/science:")
 if result.freshness_warnings or result.issues:
     n_notes = len(result.freshness_warnings) + len(result.issues)
     st.warning(f"**Data needs attention:** {n_notes} note{'s' if n_notes != 1 else ''} about the inputs. "
@@ -170,7 +318,7 @@ if result.freshness_warnings or result.issues:
 
 # Claude-written summary: only ever requested when someone clicks the button; saved per client and scenario.
 summary_hash = ai.facts_hash(ai.build_facts(result))
-summary_path = ai.DEMO_SUMMARY_PATH if DEMO_MODE else output_dir / ai.SUMMARY_FILENAME
+summary_path = ai.DEMO_SUMMARY_PATH if DEMO_MODE and view_client is None else output_dir / ai.SUMMARY_FILENAME
 summary = st.session_state.get(f"ai_summary_{summary_hash}") or ai.load_summary(summary_path, summary_hash)
 summary_text = summary.text if summary else None
 
@@ -183,7 +331,8 @@ pes = ui.period_ends(P)
 latest_pe = pes[-1] if pes else as_of + timedelta(days=60)
 chart_end = latest_pe + timedelta(weeks=max(buffer_weeks, 1))
 
-tab_overview, tab_products, tab_changes, tab_reports = st.tabs(["Overview", "Products", "Changes", "Reports"])
+tab_lead, tab_overview, tab_products, tab_changes, tab_reports = st.tabs(
+    ["Leadership", "Details", "Products", "Changes", "Reports"])
 
 
 def _write_summary() -> None:
@@ -213,8 +362,11 @@ def summary_panel() -> None:
                        + "; ".join(rejected.problems[:4]), icon=":material/rule:")
         if summary:
             st.markdown(summary.text)
-            if not DEMO_MODE and st.button("Rewrite", type="tertiary", icon=":material/refresh:", key="ai_rewrite"):
+            if CAN_WRITE and st.button("Rewrite", type="tertiary", icon=":material/refresh:", key="ai_rewrite"):
                 _write_summary()
+        elif view_client is not None:
+            st.caption("Your summary is written once per upload for the default scenario. Reset the Scenario "
+                       "controls to see it, or upload again for a fresh one.")
         elif DEMO_MODE:
             st.caption("The demo shows a Claude-written summary for the default scenario. Reset the Scenario "
                        "controls to see it.")
@@ -230,10 +382,23 @@ def summary_panel() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# Overview — the exec readout
+# --------------------------------------------------------------------------------------
+# --------------------------------------------------------------------------------------
+# Leadership — the plain-English readout: headline, decisions, one row per product
+# --------------------------------------------------------------------------------------
+with tab_lead:
+    with st.container(key="sr-panel-lead"):
+        st.html(ui.leadership_top(P, K, as_of))
+    with st.container(key="sr-panel-decisions"):
+        st.html(ui.decisions_panel(P, as_of))
+    with st.container(key="sr-panel-rows"):
+        st.html(ui.product_rows(P))
+    summary_panel()
+
+# --------------------------------------------------------------------------------------
+# Details — charts and cards for delivery leads
 # --------------------------------------------------------------------------------------
 with tab_overview:
-    summary_panel()
     left, right = st.columns([7, 5])
     with left, st.container(key="sr-panel-verdict", height="stretch"):
         st.html(ui.verdict_panel(P, K, as_of, colors))
@@ -357,8 +522,11 @@ with tab_products:
 # --------------------------------------------------------------------------------------
 with tab_changes:
     with st.container(key="sr-panel-changes"):
-        st.html(ui.panel_head("What changed since the last export"))
-        if DEMO_MODE:
+        st.html(ui.panel_head("What changed since the last upload" if view_client else
+                              "What changed since the last export"))
+        if view_client is not None:
+            st.markdown("\n".join(f"- {line}" for line in upload_record.changes))
+        elif DEMO_MODE:
             st.markdown("Not available in the demo: this section compares each export with the previous one, "
                         "and the demo doesn't save exports.")
         else:
@@ -384,14 +552,17 @@ with tab_changes:
 # --------------------------------------------------------------------------------------
 with tab_reports, st.container(key="sr-panel-reports"):
     st.html(ui.panel_head("Reports"))
-    if DEMO_MODE:
+    if view_client is not None:
+        st.caption(f"Your brief from the upload of {upload_record.uploaded_at_utc[:10]}. Exports use member IDs "
+                   "only, never names.")
+    elif DEMO_MODE:
         st.caption("Exports use member IDs only, never names. In the demo, reports download to your "
                    "computer; nothing is saved on the server.")
     else:
         st.caption(f"Exports use member IDs only, never names. Write reports saves to {output_dir} and sets "
                    "the baseline for this client's next \"What changed\" summary.")
     with st.container(horizontal=True):
-        if not DEMO_MODE and st.button("Write reports", type="primary", icon=":material/save:", key="write_reports_tab"):
+        if CAN_WRITE and st.button("Write reports", type="primary", icon=":material/save:", key="write_reports_tab"):
             paths = fe.write_outputs(result, bundle, output_dir, summary_text)
             st.toast(f"Saved {paths['report'].name} and {paths['forecast'].name} to {output_dir}",
                      icon=":material/check_circle:")
@@ -399,3 +570,11 @@ with tab_reports, st.container(key="sr-panel-reports"):
                            file_name=fe.REPORT_FILENAME, mime="text/markdown", icon=":material/description:")
         st.download_button("Download forecast CSV", fe.forecast_table(result).to_csv(index=False),
                            file_name=fe.FORECAST_FILENAME, mime="text/csv", icon=":material/table_view:")
+    if view_client is not None and (PORTAL_CLIENT is not None or IS_ADMIN):
+        with st.expander("Delete " + ("my company's" if PORTAL_CLIENT else "this client's") + " data"):
+            st.caption("Deletes every uploaded spreadsheet, brief and summary for this company. It can't be undone. "
+                       "Sign-in access stays until we remove it.")
+            if st.checkbox("Yes, delete everything", key="del_confirm") and st.button("Delete now", key="del_go"):
+                store.delete_client_data(view_client.client_id)
+                st.session_state.pop("processed_upload", None)
+                st.rerun()

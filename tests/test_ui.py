@@ -69,3 +69,22 @@ def test_runway_chart_names_products_and_stops_at_run_out(result, bundle):
 def test_overdue_decisions_are_called_out(result):
     late = AS_OF + timedelta(days=12)                   # after GAMMA's Dec 1 decision date
     assert "overdue" in ui.timeline_panel(result.products, late, date(2027, 1, 28))
+
+
+def test_leadership_view_is_plain_and_grounded(result):
+    P, K = result.products, result.kpis
+    html = ui.leadership_top(P, K, AS_OF) + ui.decisions_panel(P, AS_OF) + ui.product_rows(P)
+    assert "2 of 4 products may run out of money before Dec 31." in html
+    assert "By Dec 1" in html and "Renew, convert or release 3 contractors on GAMMA" in html
+    assert "Approve $2,857 to keep GAMMA running" in html
+    assert "Set aside $7,486 for ALPHA in case work slips." in html
+    assert "Runs out 2 days before Dec 31. Needs $2,857 more" in html
+    assert "On track, with $195,143 left at Dec 31." in html
+    assert "<svg" not in html
+
+
+def test_decisions_come_soonest_first_and_flag_overdue(result):
+    decs = ui.decisions(result.products, AS_OF)
+    dates = [d for d, _ in decs if d is not None]
+    assert dates == sorted(dates) and dates[0] == date(2026, 12, 1)
+    assert "Overdue" in ui.decisions_panel(result.products, date(2026, 12, 10))

@@ -3,6 +3,10 @@
 [client]
 toolbarMode = "minimal"
 
+[server]
+# Client workbooks are small; matches portal.MAX_UPLOAD_BYTES.
+maxUploadSize = 10
+
 [theme]
 base = "light"
 # SF Pro on Mac, iPhone and iPad (Apple's system font); Inter, the closest open match, everywhere else.
