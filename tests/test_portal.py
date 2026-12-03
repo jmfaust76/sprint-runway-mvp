@@ -140,6 +140,7 @@ def test_admin_can_add_a_client(monkeypatch, tmp_path):
     at = _app(monkeypatch, tmp_path, "me@sprintrunway.com", admins="me@sprintrunway.com")
     assert not at.exception
     at.selectbox(key="client").set_value("Manage clients").run()
+    assert any(getattr(b, "label", "") == "Download the blank template" for b in at.get("download_button"))
     at.text_input[0].input("Initech")
     at.text_area[0].input("boss@initech.com")
     form_submit = [b for b in at.get("button") if getattr(b, "label", "") == "Save client"]

@@ -221,6 +221,9 @@ def manage_clients() -> None:
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
             st.caption("No clients yet. Add the first one below.")
+        st.download_button("Download the blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
+                           icon=":material/download:", key="tmpl_admin",
+                           help="The same workbook clients fill in and upload. Handy for emailing to a prospect.")
     with st.container(key="sr-panel-addclient"):
         st.html(ui.panel_head("Add or update a client"))
         with st.form("add_client", clear_on_submit=True):
