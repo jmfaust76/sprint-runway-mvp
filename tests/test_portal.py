@@ -100,6 +100,8 @@ def _app(monkeypatch, tmp_path, email: str, admins: str = "") -> AppTest:
     monkeypatch.setenv("SPRINTRUNWAY_DEV_USER", email)
     monkeypatch.setenv("SPRINTRUNWAY_PORTAL_DIR", str(tmp_path / "portal"))
     monkeypatch.setenv("SPRINTRUNWAY_ADMINS", admins)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)          # always the local test folder, never the live bucket
+    monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     import ai_summary
     monkeypatch.setattr(ai_summary, "load_env", lambda: None)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

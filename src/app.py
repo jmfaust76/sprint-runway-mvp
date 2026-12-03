@@ -112,7 +112,7 @@ def _signed_in_email() -> str:
 
 
 try:
-    store = pt.LocalStore(os.environ.get("SPRINTRUNWAY_PORTAL_DIR", pt.DEFAULT_PORTAL_DIR)) if PORTAL_ON else None
+    store = pt.make_store() if PORTAL_ON else None
 except pt.PortalError as exc:
     st.error(str(exc))
     st.stop()
@@ -265,7 +265,7 @@ if view_client is not None:
             st.html(ui.panel_head("Get your brief"))
             upload_panel(view_client, first_time=True)
         st.stop()
-    data_dir, client_name = Path(upload_record.path), view_client.name
+    data_dir, client_name = store.local_file(view_client.client_id, upload_record), view_client.name
     output_dir = store.output_dir(view_client.client_id)
 elif DEMO_MODE or choice == SAMPLE_CHOICE:
     data_dir, client_name = fe.DEFAULT_DATA_DIR, SAMPLE_CHOICE

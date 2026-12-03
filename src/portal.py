@@ -83,6 +83,8 @@ class Store(Protocol):
     def update_upload(self, client_id: str, upload: Upload) -> None: ...
     def remove_upload(self, client_id: str, upload: Upload) -> None: ...
     def output_dir(self, client_id: str) -> Path: ...
+    def save_outputs(self, client_id: str) -> None: ...
+    def local_file(self, client_id: str, upload: Upload) -> Path: ...
     def delete_client_data(self, client_id: str) -> None: ...
 
 
@@ -163,6 +165,12 @@ class LocalStore:
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         return d
 
+    def save_outputs(self, client_id: str) -> None:
+        pass                                            # already on disk
+
+    def local_file(self, client_id: str, upload: Upload) -> Path:
+        return Path(upload.path)
+
     def delete_client_data(self, client_id: str) -> None:
         d = self.root / slug(client_id)
         if d.is_dir():
@@ -205,7 +213,7 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
 
     up = store.add_upload(client.client_id, filename, data, uploaded_by)
     try:
-        bundle = fe.load_all(fe.ExcelSource(up.path), cfg)
+        bundle = fe.load_all(fe.ExcelSource(store.local_file(client.client_id, up)), cfg)
     except fe.InputSourceError as exc:
         store.remove_upload(client.client_id, up)
         raise PortalError(f"We couldn't use this file: {exc}") from exc
@@ -233,6 +241,153 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
         except ai.SummaryError as exc:
             up.summary_status = f"failed: {exc}"
     fe.write_outputs(result, bundle, out, summary_text)  # brief + CSV + snapshot for next time
+    store.save_outputs(client.client_id)
     store.update_upload(client.client_id, up)
     return up
 
+
+
+# --------------------------------------------------------------------------------------
+# Supabase Storage: the hosted store (private bucket, server-side secret key)
+# --------------------------------------------------------------------------------------
+class SupabaseStore:
+    """Same layout as LocalStore, kept as objects in a private Supabase Storage bucket.
+
+    The forecast engine reads and writes files, so each client's files are mirrored into a local cache
+    (a temporary folder on the server) and outputs are copied back after every upload.
+    """
+
+    def __init__(self, url: str, key: str, bucket: str = "client-portal", cache_dir: str | Path | None = None):
+        import requests
+        from urllib.parse import urlsplit
+        import tempfile
+
+        parts = urlsplit(url.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise PortalError("SUPABASE_URL should look like https://<project>.supabase.co")
+        self.base = f"https://{parts.netloc}/storage/v1"
+        self.bucket = bucket
+        self.http = requests.Session()
+        self.http.headers.update({"apikey": key, "Authorization": f"Bearer {key}"})
+        self.cache = Path(cache_dir or tempfile.mkdtemp(prefix="sprintrunway-cache-"))
+
+    # -- low-level object calls
+    def _get(self, key: str) -> bytes | None:
+        r = self.http.get(f"{self.base}/object/{self.bucket}/{key}", timeout=30)
+        if r.status_code in (400, 404):
+            return None
+        self._ok(r, f"read {key}")
+        return r.content
+
+    def _put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        r = self.http.post(f"{self.base}/object/{self.bucket}/{key}", data=data, timeout=60,
+                           headers={"Content-Type": content_type, "x-upsert": "true"})
+        self._ok(r, f"save {key}")
+
+    def _list(self, prefix: str) -> list[str]:
+        r = self.http.post(f"{self.base}/object/list/{self.bucket}", timeout=30,
+                           json={"prefix": prefix, "limit": 1000, "offset": 0})
+        self._ok(r, f"list {prefix}")
+        return [f"{prefix}{o['name']}" for o in r.json() if o.get("id")]     # files only, not folders
+
+    def _delete(self, keys: list[str]) -> None:
+        for i in range(0, len(keys), 100):
+            r = self.http.delete(f"{self.base}/object/{self.bucket}", json={"prefixes": keys[i:i + 100]}, timeout=30)
+            self._ok(r, "delete files")
+
+    @staticmethod
+    def _ok(r, what: str) -> None:
+        if r.status_code >= 300:
+            raise PortalError(f"Storage couldn't {what} (HTTP {r.status_code}). Try again in a minute.")
+
+    def _json(self, key: str, default):
+        raw = self._get(key)
+        try:
+            return json.loads(raw) if raw else default
+        except ValueError:
+            return default
+
+    # -- access list
+    def clients(self) -> list[Client]:
+        return [Client(**c) for c in self._json("clients.json", [])]
+
+    def _write_clients(self, clients: list[Client]) -> None:
+        self._put("clients.json", json.dumps([asdict(c) for c in clients], indent=2).encode(), "application/json")
+
+    def save_client(self, client: Client) -> None:
+        others = [c for c in self.clients() if c.client_id != client.client_id]
+        clash = sorted(set(client.emails) & {e for c in others for e in c.emails})
+        if clash:
+            raise PortalError(f"Already set up for another client: {', '.join(clash)}")
+        if not client.created_at_utc:
+            client.created_at_utc = _now()
+        self._write_clients(sorted(others + [client], key=lambda c: c.name.lower()))
+
+    def remove_client(self, client_id: str) -> None:
+        self._write_clients([c for c in self.clients() if c.client_id != client_id])
+
+    # -- uploads
+    def uploads(self, client_id: str) -> list[Upload]:
+        return [Upload(**u) for u in self._json(f"{slug(client_id)}/uploads.json", [])]
+
+    def _write_uploads(self, client_id: str, uploads: list[Upload]) -> None:
+        self._put(f"{slug(client_id)}/uploads.json", json.dumps([asdict(u) for u in uploads], indent=2).encode(),
+                  "application/json")
+
+    def add_upload(self, client_id: str, filename: str, data: bytes, uploaded_by: str) -> Upload:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        key = f"{slug(client_id)}/uploads/{stamp}.xlsx"
+        self._put(key, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        up = Upload(upload_id=stamp, filename=Path(filename).name, uploaded_by=uploaded_by,
+                    uploaded_at_utc=_now(), path=key)
+        self._write_uploads(client_id, self.uploads(client_id) + [up])
+        return up
+
+    def update_upload(self, client_id: str, upload: Upload) -> None:
+        self._write_uploads(client_id, [upload if u.upload_id == upload.upload_id else u
+                                        for u in self.uploads(client_id)])
+
+    def remove_upload(self, client_id: str, upload: Upload) -> None:
+        self._delete([upload.path])
+        self._write_uploads(client_id, [u for u in self.uploads(client_id) if u.upload_id != upload.upload_id])
+
+    def local_file(self, client_id: str, upload: Upload) -> Path:
+        local = self.cache / upload.path
+        if not local.exists():
+            data = self._get(upload.path)
+            if data is None:
+                raise PortalError("That upload is no longer in storage. Please upload your spreadsheet again.")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(data)
+        return local
+
+    def output_dir(self, client_id: str) -> Path:
+        prefix = f"{slug(client_id)}/output/"
+        local = self.cache / prefix
+        local.mkdir(parents=True, exist_ok=True)
+        for key in self._list(prefix):
+            data = self._get(key)
+            if data is not None:
+                (self.cache / key).write_bytes(data)
+        return local
+
+    def save_outputs(self, client_id: str) -> None:
+        prefix = f"{slug(client_id)}/output/"
+        for f in (self.cache / prefix).iterdir():
+            if f.is_file():
+                self._put(prefix + f.name, f.read_bytes())
+
+    def delete_client_data(self, client_id: str) -> None:
+        cid = slug(client_id)
+        keys = self._list(f"{cid}/uploads/") + self._list(f"{cid}/output/") + [f"{cid}/uploads.json"]
+        self._delete(keys)
+        shutil.rmtree(self.cache / cid, ignore_errors=True)
+
+
+def make_store() -> "Store":
+    """Supabase when SUPABASE_URL and SUPABASE_SERVICE_KEY are set (env, .env, or Streamlit secrets), else local."""
+    ai.load_env()
+    url, key = os.environ.get("SUPABASE_URL", "").strip(), os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
+    if url and key:
+        return SupabaseStore(url, key, os.environ.get("SUPABASE_BUCKET", "client-portal"))
+    return LocalStore(os.environ.get("SPRINTRUNWAY_PORTAL_DIR", DEFAULT_PORTAL_DIR))
