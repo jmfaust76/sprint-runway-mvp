@@ -140,6 +140,7 @@ def _app(monkeypatch, tmp_path, email: str, admins: str = "", trials: str = "1",
     monkeypatch.setenv("SPRINTRUNWAY_ADMINS", admins)
     monkeypatch.setenv("SPRINTRUNWAY_TRIALS", trials)
     monkeypatch.delenv("SPRINTRUNWAY_SUPPORT_EMAIL", raising=False)
+    monkeypatch.delenv("SPRINTRUNWAY_SMTP_PASSWORD", raising=False)   # tests never send real email
     monkeypatch.delenv("SUPABASE_URL", raising=False)          # always the local test folder, never the live bucket
     monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     import ai_summary
@@ -221,3 +222,13 @@ def test_privacy_page_is_public_and_names_the_contact(monkeypatch, tmp_path):
     text = " ".join(m.value for m in at.markdown)
     assert "privacy policy" in text.lower() and "me@sprintrunway.com" in text
     assert "Decisions needed" not in _html(at)
+
+
+def test_new_trial_and_upload_send_owner_alerts(monkeypatch, tmp_path):
+    import notify
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda subject, body, background=True: sent.append(subject) or True)
+    at = _app(monkeypatch, tmp_path, "jo@newco.com")
+    assert not at.exception and sent == ["New SprintRunway trial: jo@newco.com"]
+    _app(monkeypatch, tmp_path, "jo@newco.com")                 # signing in again doesn't re-alert
+    assert len(sent) == 1

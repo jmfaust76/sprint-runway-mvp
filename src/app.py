@@ -22,6 +22,7 @@ import streamlit as st
 
 import ai_summary as ai
 import forecast_engine as fe
+import notify
 import portal as pt
 import ui
 
@@ -138,6 +139,7 @@ PORTAL_CLIENT = pt.client_for(store, EMAIL) if EMAIL and not IS_ADMIN else None
 if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None and pt.trials_enabled():
     try:
         PORTAL_CLIENT = pt.start_trial(store, EMAIL)      # their own private page, capped uploads
+        notify.trial_started(EMAIL)                        # first sign-in only: next time client_for finds it
     except pt.PortalError as exc:
         st.error(str(exc))
         st.stop()
@@ -234,7 +236,12 @@ def upload_panel(client: pt.Client, first_time: bool) -> None:
                                    fe.ForecastConfig(as_of_date=date.today()))
         except pt.PortalError as exc:
             st.error(str(exc), icon=":material/error:")
+            if not IS_ADMIN and st.session_state.get("failed_upload") != f.file_id:
+                st.session_state["failed_upload"] = f.file_id   # one alert per file, not per rerun
+                notify.upload_failed(client, EMAIL, f.name, str(exc))
             return
+    if not IS_ADMIN:
+        notify.upload_done(client, up)
     st.session_state["processed_upload"] = f.file_id
     st.session_state["upload_done"] = up.filename
     st.rerun()
