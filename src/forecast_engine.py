@@ -48,6 +48,14 @@ BUDGET_COLUMNS = [
     "product_id", "product_name", "period_start", "period_end",
     "total_annual_budget", "remaining_budget", "remaining_backlog_points",
 ]
+# Optional budget columns. Older files without them still load; schedule checks simply don't run.
+OPTIONAL_BUDGET_COLUMNS = ["target_release_note", "target_release_date", "deadline_type"]
+DEADLINE_TYPES = ("Hard", "Soft")
+SCHEDULE_ORDER = {"Late": 0, "At risk": 1, "Can't estimate": 2, "On track": 3, "No due date": 4}
+
+# Example data shipped with the template uses these product IDs; uploads of it are flagged (and free on a trial).
+EXAMPLE_ID_PREFIX = "EX-"
+
 ROSTER_COLUMNS = [
     "member_id", "name", "role", "employment_type", "product_id",
     "allocation_pct", "blended_hourly_rate", "weekly_hours", "contract_end_date",
@@ -368,10 +376,44 @@ def _flag_fractions(df, cols, source, issues, label_col=None):
                                         "(32 means 32%). Used as-is."))
 
 
+def _parse_release(df: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame:
+    """Optional due date + Hard/Soft deadline. A blank due date is surfaced (never guessed) when the column exists."""
+    if "target_release_date" in df.columns:
+        for _, row in df.iterrows():
+            if _blank(row["target_release_date"]):
+                issues.append(DataIssue("budgets", row.get("product_id") or None, "target_release_date",
+                                        "no due date — schedule not checked"))
+        df = _parse_dates(df, ["target_release_date"], "budgets", issues, allow_blank=("target_release_date",))
+    else:
+        df["target_release_date"] = pd.Series([None] * len(df), index=df.index, dtype="object")
+    kinds = []
+    for _, row in df.iterrows():
+        raw = row["deadline_type"] if "deadline_type" in df.columns else None
+        if _blank(raw):
+            kinds.append(None)
+            continue
+        kind = str(raw).strip().capitalize()
+        if kind not in DEADLINE_TYPES:
+            issues.append(DataIssue("budgets", row.get("product_id") or None, "deadline_type",
+                                    f"expected Hard or Soft, got {raw!r}; treated as not set"))
+            kind = None
+        kinds.append(kind)
+    df["deadline_type"] = pd.Series(kinds, index=df.index, dtype="object")
+    return df
+
+
+def is_example_data(budgets: pd.DataFrame, every: bool = False) -> bool:
+    """True when product IDs come from the template's example (any of them, or all of them with every=True)."""
+    ids = [str(x) for x in budgets.get("product_id", pd.Series(dtype=str)) if not _blank(x)]
+    hits = [i.upper().startswith(EXAMPLE_ID_PREFIX) for i in ids]
+    return bool(ids) and (all(hits) if every else any(hits))
+
+
 def validate_budgets(raw: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame:
     df = _require_columns(raw, BUDGET_COLUMNS, "budgets", issues)
     df = _parse_numeric(df, ["total_annual_budget", "remaining_budget", "remaining_backlog_points"], "budgets", issues)
     df = _parse_dates(df, ["period_start", "period_end"], "budgets", issues)
+    df = _parse_release(df, issues)
     dupes = df["product_id"][df["product_id"].duplicated()].unique()
     for pid in dupes:
         issues.append(DataIssue("budgets", pid, "product_id", "duplicate product row; first row used"))
@@ -569,6 +611,14 @@ def project_scenarios(budgets: pd.DataFrame, metrics: pd.DataFrame, member_burn:
             backlog = b["remaining_backlog_points"]
             unfunded = max(backlog - deliverable, 0.0) if not (pd.isna(backlog) or pd.isna(deliverable)) else float("nan")
 
+            # Time to finish the backlog at this scenario's net velocity (independent of money).
+            sprints_needed, completion = float("nan"), None
+            if not pd.isna(backlog) and nv > 0 and sprint_len > 0:
+                sprints_needed = backlog / nv
+                completion = as_of + timedelta(days=math.ceil(sprints_needed * sprint_len * 7))
+            due: date | None = b["target_release_date"]
+            sched_var = (completion - due).days if (completion and due) else None
+
             rows.append({
                 "product_id": pid,
                 "scenario": scen,
@@ -588,6 +638,9 @@ def project_scenarios(budgets: pd.DataFrame, metrics: pd.DataFrame, member_burn:
                 "deliverable_points": deliverable,
                 "remaining_backlog_points": backlog,
                 "unfunded_backlog_points": unfunded,
+                "sprints_to_complete": sprints_needed,
+                "projected_completion_date": completion,
+                "schedule_variance_days": sched_var,
             })
     return pd.DataFrame(rows)
 
@@ -655,6 +708,51 @@ def classify_cliff_risk(base_depletion: date | None, slip_depletion: date | None
     return "Healthy", "Runway extends beyond period end plus buffer in Base and Slip cases."
 
 
+def weeks_text(days: int) -> str:
+    """Plain-English gap: '4 days', '~1 week', '~3 weeks'."""
+    days = abs(int(days))
+    if days < 7:
+        return f"{days} day{'s' if days != 1 else ''}"
+    w = round(days / 7)
+    return f"~{w} week{'s' if w != 1 else ''}"
+
+
+def classify_schedule(base_done: date | None, slip_done: date | None, due: date | None,
+                      period_end: date | None, deadline_type: str | None) -> tuple[str, str]:
+    """On track / At risk / Late against the due date. Separate from the money risk tier."""
+    if due is None:
+        return "No due date", ""
+    if base_done is None:
+        return "Can't estimate", "Velocity, sprint length or backlog is missing, so the finish date can't be estimated."
+    kind = f"{deadline_type.lower()} " if deadline_type else ""
+    if base_done > due:
+        reason = (f"Base case finishes {base_done:%b %d, %Y}, {weeks_text((base_done - due).days)} after the "
+                  f"{kind}due date ({due:%b %d, %Y}).")
+        status = "Late"
+    elif slip_done is not None and slip_done > due:
+        reason = (f"On time at today's pace (finishes {base_done:%b %d, %Y}), but finishes {slip_done:%b %d, %Y} if "
+                  f"work slips, {weeks_text((slip_done - due).days)} after the {kind}due date ({due:%b %d, %Y}).")
+        status = "At risk"
+    else:
+        reason = (f"Finishes {base_done:%b %d, %Y}, {weeks_text((due - base_done).days)} before the {kind}due date "
+                  f"({due:%b %d, %Y}), even if work slips.")
+        status = "On track"
+    if period_end is not None and due > period_end:
+        reason += (f" The due date is after the budget period ends ({period_end:%b %d, %Y}); "
+                   "next period's funding isn't in this forecast.")
+    return status, reason
+
+
+def points_by_due(backlog: float, net_vel: float, sprint_len: float, as_of: date, due: date | None,
+                  depletion: date | None) -> tuple[float, float]:
+    """(points deliverable by the due date or when money runs out, whichever is first; points to cut)."""
+    if due is None or pd.isna(backlog) or pd.isna(net_vel) or pd.isna(sprint_len) or sprint_len <= 0:
+        return float("nan"), float("nan")
+    stop = min(due, depletion) if depletion is not None else due
+    deliverable = max((stop - as_of).days, 0) / 7.0 / sprint_len * net_vel
+    return deliverable, max(backlog - deliverable, 0.0)
+
+
 def has_flag(value) -> bool:
     """True for a non-empty flag; DataFrames coerce a None flag to NaN, which is truthy."""
     if value is None or (isinstance(value, float) and math.isnan(value)):
@@ -690,6 +788,27 @@ def recommend_actions(p: dict, cfg: ForecastConfig) -> list[str]:
     if not pd.isna(p["base_unfunded_points"]) and p["base_unfunded_points"] > 0:
         acts.append(f"PO: descope or defer ~{p['base_unfunded_points']:.0f} of {p['remaining_backlog_points']:.0f} "
                     f"backlog points; re-sequence so the release-critical items land first.")
+    status, due = p.get("schedule_status"), p.get("target_release_date")
+    if status in ("Late", "At risk") and due is not None:
+        hard = p.get("deadline_type") == "Hard"
+        cut, backlog = p.get("points_to_cut_for_due_date"), p["remaining_backlog_points"]
+        if status == "Late":
+            late = weeks_text(p["base_schedule_variance_days"])
+            fix = (f"Cut ~{cut:.0f} of {backlog:.0f} backlog points" if not pd.isna(cut) and cut > 0
+                   else "Re-plan the scope")
+            if hard:
+                acts.append(f"Leadership: the hard {due:%b %d} deadline is missed by {late} at today's pace. "
+                            f"{fix} or add capacity now.")
+            else:
+                acts.append(f"PO: lands {late} after the {due:%b %d} target at today's pace. {fix}, or move the date.")
+        else:
+            late = weeks_text(p["slip_schedule_variance_days"])
+            if hard:
+                acts.append(f"Leadership: the hard {due:%b %d} deadline holds at today's pace but slips {late} if work "
+                            "slips. Sequence must-haves first and hold back contingency capacity.")
+            else:
+                acts.append(f"PO: on time for {due:%b %d} at today's pace, {late} late if work slips. "
+                            "Sequence must-haves first.")
     if has_flag(p["false_velocity"]):
         acts.append("PO / Scrum Master: run a carryover & rework root-cause; tighten Definition of Ready and cap WIP "
                     "before committing to further scope.")
@@ -745,6 +864,14 @@ def compute_delta(products: pd.DataFrame, snapshot_path: Path) -> list[str]:
                 bits.append(f"Base depletion {'+' if shift > 0 else ''}{shift} days")
         if q["risk_tier"] != p["risk_tier"]:
             bits.append(f"risk {q['risk_tier']} → {p['risk_tier']}")
+        if "schedule_status" in prev.columns and pd.notna(q["schedule_status"]) \
+                and q["schedule_status"] != p["schedule_status"]:
+            bits.append(f"schedule {q['schedule_status']} → {p['schedule_status']}")
+        if "base_completion_date" in prev.columns and pd.notna(q["base_completion_date"]) \
+                and str(q["base_completion_date"]).strip() and p["base_completion_date"] is not None:
+            moved = (p["base_completion_date"] - date.fromisoformat(str(q["base_completion_date"]))).days
+            if moved:
+                bits.append(f"finish date {'+' if moved > 0 else ''}{moved} days")
         du = p["base_unfunded_points"] - q["base_unfunded_points"]
         if pd.notna(du) and abs(du) >= 0.5:
             bits.append(f"unfunded points {'+' if du > 0 else ''}{du:.0f}")
@@ -801,6 +928,13 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
         has_data = bool(pb_idx.loc[pid, "has_roster"]) and not pd.isna(b["remaining_budget"])
         tier, reason = classify_cliff_risk(base["projected_depletion_date"], slip["projected_depletion_date"],
                                            b["period_end"], cfg, has_data)
+        due = b["target_release_date"]
+        sched, sched_reason = classify_schedule(base["projected_completion_date"], slip["projected_completion_date"],
+                                                due, b["period_end"], b["deadline_type"])
+        by_due, cut = points_by_due(b["remaining_backlog_points"], base["effective_net_velocity"],
+                                    met["sprint_length_weeks"] if met is not None else float("nan"),
+                                    cfg.as_of_date, due, base["projected_depletion_date"])
+        dep, done = base["projected_depletion_date"], base["projected_completion_date"]
         p = {
             "product_id": pid,
             "product_name": b["product_name"],
@@ -834,6 +968,19 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
             "risk_tier": tier,
             "tier_rank": TIER_ORDER[tier],
             "risk_reason": reason,
+            "target_release_date": due,
+            "deadline_type": b["deadline_type"],
+            "base_completion_date": done,
+            "optimistic_completion_date": opt["projected_completion_date"],
+            "slip_completion_date": slip["projected_completion_date"],
+            "base_schedule_variance_days": base["schedule_variance_days"],
+            "slip_schedule_variance_days": slip["schedule_variance_days"],
+            "schedule_status": sched,
+            "schedule_rank": SCHEDULE_ORDER[sched],
+            "schedule_reason": sched_reason,
+            "points_by_due_date": by_due,
+            "points_to_cut_for_due_date": cut,
+            "money_runs_out_before_finish": bool(dep is not None and done is not None and dep < done),
             "false_velocity": flag_false_velocity(met, cfg),
             "context_switching": flag_context_switching(member_burn, pid),
             "rolloff": flag_contractor_rolloff(member_burn, pid, b["period_end"], pb_idx.loc[pid, "weekly_burn"],
@@ -842,6 +989,8 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
         p["actions"] = recommend_actions(p, cfg)
         rows.append(p)
     products = pd.DataFrame(rows).sort_values(["tier_rank", "base_depletion_date"], na_position="last").reset_index(drop=True)
+    for col in ("deadline_type", "target_release_date"):      # keep None (pandas 3 would turn it into NaN)
+        products[col] = products[col].astype(object).where(products[col].notna(), None)
 
     kpis = {
         "total_remaining_budget": float(products["remaining_budget"].sum(skipna=True)),
@@ -853,6 +1002,9 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
         "unfunded_backlog_points": float(products["base_unfunded_points"].sum(skipna=True)),
         "slip_unfunded_backlog_points": float(products["slip_unfunded_points"].sum(skipna=True)),
         "product_count": int(len(products)),
+        "products_with_due_date": int((products["schedule_status"] != "No due date").sum()),
+        "products_late": int((products["schedule_status"] == "Late").sum()),
+        "products_schedule_at_risk": int((products["schedule_status"] == "At risk").sum()),
     }
     delta = compute_delta(products, Path(output_dir) / SNAPSHOT_FILENAME)
     return ForecastResult(cfg, products, scen, member_burn, bundle.issues,
@@ -905,6 +1057,9 @@ def forecast_table(result: ForecastResult) -> pd.DataFrame:
     df["carryover_pct"] = df["product_id"].map(p_idx["carryover_pct"])
     df["rework_pct"] = df["product_id"].map(p_idx["rework_pct"])
     df["risk_tier"] = df["product_id"].map(p_idx["risk_tier"])
+    df["target_release_date"] = df["product_id"].map(p_idx["target_release_date"]).map(_fmt_date)
+    df["deadline_type"] = df["product_id"].map(p_idx["deadline_type"]).fillna("")
+    df["schedule_status"] = df["product_id"].map(p_idx["schedule_status"])
     df["false_velocity_flag"] = df["product_id"].map(p_idx["false_velocity"].map(has_flag))
     df["context_switch_member_ids"] = df["product_id"].map(
         p_idx["context_switching"].map(lambda xs: ";".join(x["member_id"] for x in xs)))
@@ -915,13 +1070,26 @@ def forecast_table(result: ForecastResult) -> pd.DataFrame:
     df["slip_cost_multiplier"] = result.config.slip_cost_multiplier
     df["cliff_buffer_weeks"] = result.config.cliff_buffer_weeks
     df["projected_depletion_date"] = df["projected_depletion_date"].map(_fmt_date)
+    df["projected_completion_date"] = df["projected_completion_date"].map(_fmt_date)
     for col in ["weekly_burn", "sprint_burn", "fte_weekly_burn", "contractor_weekly_burn", "spend_to_period_end",
                 "budget_gap_at_period_end", "remaining_budget"]:
         df[col] = df[col].round(2)
     for col in ["runway_days", "runway_weeks", "runway_variance_weeks", "effective_net_velocity",
-                "affordable_sprints", "deliverable_points", "unfunded_backlog_points", "contractor_share_pct"]:
+                "affordable_sprints", "deliverable_points", "unfunded_backlog_points", "contractor_share_pct",
+                "sprints_to_complete"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").round(2)
     return df
+
+
+SCHEDULE_ICON = {"Late": "🔴", "At risk": "🟠", "On track": "🟢", "Can't estimate": "⚪"}
+
+
+def _due_cell(p) -> str:
+    due = p["target_release_date"]
+    if due is None:
+        return "—"
+    kind = f" ({p['deadline_type']})" if p["deadline_type"] else ""
+    return f"{_fmt_date(due)}{kind} · {SCHEDULE_ICON.get(p['schedule_status'], '')} {p['schedule_status']}"
 
 
 def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summary: str | None = None) -> str:
@@ -939,6 +1107,9 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
         f"**Generated:** {result.generated_at_utc:%Y-%m-%d %H:%M} UTC · **Source:** {bundle.source_label.split(':')[0]}",
         "",
     ]
+    if is_example_data(bundle.budgets):
+        L += ["> ⚠️ **This looks like the SprintRunway example data, not your company's numbers.** "
+              "Download the blank template and enter your own products to get your real forecast.", ""]
     if result.freshness_warnings:
         L += ["> ⚠️ **Data freshness**", *[f"> - {w}" for w in result.freshness_warnings], ""]
     if ai_summary:
@@ -955,6 +1126,10 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
         f"| {k['products_at_cliff_risk']} of {k['product_count']} ({k['products_critical']} Critical) "
         f"| {k['unfunded_backlog_points']:.0f} / {k['slip_unfunded_backlog_points']:.0f} |",
         "",
+        *([f"**Schedule:** {k['products_late']} late, {k['products_schedule_at_risk']} at risk if work slips, "
+           f"{k['products_with_due_date'] - k['products_late'] - k['products_schedule_at_risk']} on track or not "
+           f"estimable (of {k['products_with_due_date']} with a due date).", ""]
+          if k["products_with_due_date"] else []),
         "## What Changed / Executive Delta Summary",
         "",
         *[f"- {line}" for line in result.delta_summary],
@@ -966,8 +1141,8 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
         "## Product Runway",
         "",
         "| Product | Risk | Weekly Burn | Base Depletion | Slip Depletion | Base Variance (wks) | Gap @ Period End (Base) "
-        "| Contractor Share | Carryover / Rework | Unfunded Pts (Base) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Contractor Share | Carryover / Rework | Unfunded Pts (Base) | Due · Schedule |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for _, p in P.iterrows():
         L.append(
@@ -975,7 +1150,8 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
             f"| {_fmt_date(p['base_depletion_date'])} | {_fmt_date(p['slip_depletion_date'])} "
             f"| {_fmt_num(p['base_variance_weeks'])} | {_money(p['base_gap_at_period_end'])} "
             f"| {_fmt_num(p['contractor_share_pct'], 0)}% | {_fmt_num(p['carryover_pct'], 0)}% / {_fmt_num(p['rework_pct'], 0)}% "
-            f"| {_fmt_num(p['base_unfunded_points'], 0)} of {_fmt_num(p['remaining_backlog_points'], 0)} |"
+            f"| {_fmt_num(p['base_unfunded_points'], 0)} of {_fmt_num(p['remaining_backlog_points'], 0)} "
+            f"| {_due_cell(p)} |"
         )
     L += ["", "## Product Detail & Recommended Actions", ""]
     for _, p in P.iterrows():
@@ -986,6 +1162,12 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
                  f"{_fmt_num(p['base_deliverable_points'], 0)} deliverable of {_fmt_num(p['remaining_backlog_points'], 0)} "
                  f"backlog pts (Optimistic unfunded {_fmt_num(p['optimistic_unfunded_points'], 0)}, "
                  f"Slip unfunded {_fmt_num(p['slip_unfunded_points'], 0)})")
+        if p["target_release_date"] is not None:
+            icon = SCHEDULE_ICON.get(p["schedule_status"], "")
+            L.append(f"- {icon} **Schedule ({p['schedule_status']}):** {p['schedule_reason']}")
+            if p["money_runs_out_before_finish"]:
+                L.append(f"- 💸 **Money runs out before the work finishes:** {_fmt_date(p['base_depletion_date'])} vs. "
+                         f"projected finish {_fmt_date(p['base_completion_date'])} (Base).")
         if has_flag(p["false_velocity"]):
             L.append(f"- ⚠️ **False Velocity:** {p['false_velocity']}")
         if p["context_switching"]:
@@ -1020,9 +1202,11 @@ def write_outputs(result: ForecastResult, bundle: InputBundle, output_dir: Path 
 
 def write_snapshot(result: ForecastResult, output_dir: Path) -> Path:
     """Baseline for the next run's delta summary."""
-    cols = ["product_id", "remaining_budget", "base_weekly_burn", "base_depletion_date", "risk_tier", "base_unfunded_points"]
+    cols = ["product_id", "remaining_budget", "base_weekly_burn", "base_depletion_date", "risk_tier", "base_unfunded_points",
+            "base_completion_date", "schedule_status"]
     snap = result.products[cols].copy()
-    snap["base_depletion_date"] = snap["base_depletion_date"].map(_fmt_date).replace("n/a", "")
+    for col in ("base_depletion_date", "base_completion_date"):
+        snap[col] = snap[col].map(_fmt_date).replace("n/a", "")
     snap.insert(0, "as_of_date", result.config.as_of_date.isoformat())
     path = Path(output_dir) / SNAPSHOT_FILENAME
     snap.to_csv(path, index=False)

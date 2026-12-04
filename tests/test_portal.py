@@ -183,7 +183,8 @@ def test_admin_can_add_a_client(monkeypatch, tmp_path):
     at = _app(monkeypatch, tmp_path, "me@sprintrunway.com", admins="me@sprintrunway.com")
     assert not at.exception
     at.selectbox(key="client").set_value("Manage clients").run()
-    assert any(getattr(b, "label", "") == "Download the blank template" for b in at.get("download_button"))
+    labels = {getattr(b, "label", "") for b in at.get("download_button")}
+    assert {"Blank template", "Filled-in example"} <= labels
     at.text_input[0].input("Initech")
     at.text_area[0].input("boss@initech.com")
     form_submit = [b for b in at.get("button") if getattr(b, "label", "") == "Save client"]
@@ -232,3 +233,18 @@ def test_new_trial_and_upload_send_owner_alerts(monkeypatch, tmp_path):
     assert not at.exception and sent == ["New SprintRunway trial: jo@newco.com"]
     _app(monkeypatch, tmp_path, "jo@newco.com")                 # signing in again doesn't re-alert
     assert len(sent) == 1
+
+
+def test_dev_user_never_uses_the_live_bucket(monkeypatch, tmp_path):
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "sb_secret_not_real")
+    called = []
+    monkeypatch.setattr(pt, "make_store", lambda: called.append(1))
+    monkeypatch.setenv("SPRINTRUNWAY_DEMO", "1")
+    monkeypatch.setenv("SPRINTRUNWAY_DEV_USER", "jo@newco.com")
+    monkeypatch.setenv("SPRINTRUNWAY_PORTAL_DIR", str(tmp_path / "portal"))
+    monkeypatch.setenv("SPRINTRUNWAY_ADMINS", "")
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    assert not at.exception and not called
+    assert pt.client_for(pt.LocalStore(tmp_path / "portal"), "jo@newco.com") is not None

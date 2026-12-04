@@ -1,19 +1,19 @@
-# SprintRunway Diagnostic: Fill-In Guide
+# SprintRunway: Fill-In Guide
 
-Fill in **three small tables**: budgets, team allocations and delivery metrics. Within **48 hours of receiving complete files**, you'll get back:
-- a runway & risk brief,
-- a forecast table, and
-- a 45-minute readout.
+Fill in **three small tables**: budgets, team allocations and delivery metrics. Upload the file on your SprintRunway page, and **within about a minute** you get:
+- a leadership view: which products may run out of money, which will miss their due date, and the decisions needed, with dates;
+- a runway & risk brief you can download;
+- a forecast table (CSV); and
+- a plain-English summary.
 
-You don't need timesheets, Jira access or real names. Expect about 1–2 hours of work. Most of it is pulling four numbers per team from your sprint reports.
+You don't need timesheets, Jira access or real names. Expect about an hour the first time. Most of it is pulling four numbers per team from your sprint reports.
 
-**Two ways to send the data. Pick one:**
-- **Option A (recommended): one workbook.** Fill in [`sprintrunway_inputs.xlsx`](sprintrunway_inputs.xlsx). It has one tab per table, plus drop-downs and checks that catch common mistakes. You can rename the file.
-- **Option B: three CSV files.** Use `budgets.csv`, `roster_allocations.csv` and `delivery_metrics.csv` from this folder.
+**Start here:**
+1. On your SprintRunway page, click **Blank template** (under Upload spreadsheet).
+2. Open the **Example** tab to see a filled-in workbook. It's locked, so you can read and copy it but not type over it.
+3. Want to see the result first? Click **Filled-in example** and upload it as-is. On a free trial, uploading the example doesn't use up one of your uploads.
 
-Either way, the columns are the same. Each section below describes one tab, or one CSV.
-
-**Before you start, pick one as-of date**, for example today. Pull every number as of that date, and tell us the date when you send the files.
+**Pick one as-of date**, ideally today, and pull every number as of that date.
 
 ---
 
@@ -26,8 +26,10 @@ Either way, the columns are the same. Each section below describes one tab, or o
 | `period_start`, `period_end` | The budget period, e.g. `2026-01-01` and `2026-12-31` |
 | `total_annual_budget` | The full budget for the period |
 | `remaining_budget` | What's left **on your as-of date** |
-| `remaining_backlog_points` | Points still to deliver this period, in the same point scale the team uses for velocity |
+| `remaining_backlog_points` | Points still to deliver, in the same point scale the team uses for velocity |
 | `target_release_note` | *Optional.* The release this budget must land, e.g. `Q4 Enrollment Release` |
+| `target_release_date` | *Optional.* When the work is **due**, e.g. `2027-02-15`. With it, SprintRunway tells you whether each product finishes on time. |
+| `deadline_type` | *Optional.* `Hard` for a contract, regulatory or customer commitment. `Soft` for an internal target that could move. |
 
 ## 2. `roster_allocations`: one row per person, per product
 
@@ -35,7 +37,7 @@ If someone splits time across products, give them **one row per product with the
 
 | Column | What to enter |
 |---|---|
-| `member_id` | Any stable ID, e.g. `EMP-01`. It's the only identifier that appears in our reports. |
+| `member_id` | Any stable ID, e.g. `EMP-01`. It's the only identifier that appears in reports. |
 | `name` | **Any label.** Real names aren't needed. `Contractor Dev 1` or `FTE QA 2` works fine. |
 | `role` | e.g. `Senior Backend Eng`, `QA Engineer`, `Product Owner` |
 | `employment_type` | `FTE` or `Contractor` (`Vendor` is also accepted) |
@@ -59,20 +61,28 @@ Use the **same last 3–6 completed sprints** for every number in a row.
 | `active_blockers` | How many items are blocked or impeded **right now** | Board filter for flagged or blocked items |
 | `last_synced_utc` | When you pulled these numbers, e.g. `2026-11-21T15:00:00Z` | — |
 
-> **Why committed, not completed?** We subtract carryover from velocity ourselves. If you enter completed points, unfinished work gets subtracted twice, and your runway looks worse than it is.
+> **Why committed, not completed?** We subtract carryover from velocity ourselves. If you enter completed points, unfinished work gets subtracted twice, and your runway and finish dates look worse than they are.
 
 ---
 
-## Formatting rules (these prevent most back-and-forth)
+## How the due date is used
 
-- **Keep the header row exactly as it is.** Don't rename or reorder columns. Extra columns are ignored. In the workbook, keep the tab names too.
-- **Dates:** `YYYY-MM-DD`, e.g. `2026-12-18`.
-  - **Workbook:** the date columns are already set up, and any date Excel recognizes works.
-  - **CSV:** format date columns as plain text or as custom `yyyy-mm-dd` before exporting, so they don't turn into `12/18/2026`.
+For each product, SprintRunway estimates when the remaining backlog will be done at today's pace (velocity after carryover and rework), and again if work slips:
+- 🟢 **On track**: finishes by the due date, even if work slips.
+- 🟠 **At risk**: on time at today's pace, late if work slips.
+- 🔴 **Late**: late even at today's pace. The brief says by how many weeks and roughly how many points to cut to make the date.
+
+This is separate from the money risk (Critical / Warning / Healthy). It also flags when **the money runs out before the work finishes**.
+
+## Formatting rules (these prevent most fixes)
+
+- **Keep the header row exactly as it is.** Don't rename or reorder columns. Extra columns are ignored. Keep the tab names too.
+- **Dates:** `YYYY-MM-DD`, e.g. `2026-12-18`. In the workbook, the date columns are already set up, and any date Excel recognizes works.
 - **Percentages:** plain numbers, e.g. `32`, not `32%` and not `0.32`. If you type `32%` into a spreadsheet, it's stored as `0.32`. We flag values like that rather than guess what you meant.
 - **Money:** `1400000`, `$1,400,000` and `1,400,000` all work.
 - **No empty rows**, and no totals or notes rows at the bottom.
-- **`product_id` must match exactly** across all three files.
+- **`product_id` must match exactly** across all three tabs.
+- **Don't use IDs starting with `EX-`.** Those belong to the example, and the brief will say the file looks like example data.
 
 ## What happens with blanks
 
@@ -80,23 +90,21 @@ We never guess a missing number.
 - **Blank `weekly_hours`:** treated as 40, and noted in the brief.
 - **Blank `sprint_length_weeks`:** treated as 2, and noted in the brief.
 - **Contractor with no `contract_end_date`:** flagged as "roll-off exposure unknown".
+- **Blank `target_release_date`** (when the column is used): listed as "no due date", and that product's schedule isn't checked.
 - **Any other blank or unreadable value:** listed as a data issue. The affected numbers show as `n/a` until it's fixed.
 
-Within the first day, we'll send you a short list of anything that needs fixing. One round of fixes is usually enough.
+Every issue is listed in the brief, so you can fix the file and upload it again.
 
-## Exporting and sending
+## Saving the file
 
-- **Workbook in Excel:** save it and send the `.xlsx` file.
-- **Workbook in Google Sheets:** upload the `.xlsx` to Google Drive and open it in Sheets. When you're done, choose **File → Download → Microsoft Excel (.xlsx)**. That downloads all tabs as one file.
-- **CSV option:**
-  - In **Google Sheets**, choose **File → Download → Comma-separated values (.csv)** on each tab. This exports only the current tab.
-  - In **Excel**, choose **File → Save As → CSV UTF-8 (Comma delimited)**, once per sheet.
-- **Sending:** send the file(s) and your as-of date through a link with restricted access, not a public channel.
+- **Excel:** save it as `.xlsx` and upload it.
+- **Google Sheets:** upload the `.xlsx` to Google Drive and open it in Sheets. When you're done, choose **File → Download → Microsoft Excel (.xlsx)**, then upload that file. The website takes `.xlsx` only.
+- **Running SprintRunway on your own computer?** The three CSV files in this folder (`budgets.csv`, `roster_allocations.csv`, `delivery_metrics.csv`) work too, with the same columns.
 
 ## Privacy, in short
 
 | We need | We don't need |
 |---|---|
-| Budgets, allocation %, hourly rates (role-band averages OK), contract end dates, four sprint metrics per team | Real names, individual salaries, timesheets, access to Jira or Azure DevOps |
+| Budgets, allocation %, hourly rates (role-band averages OK), contract end dates, due dates, four sprint metrics per team | Real names, individual salaries, timesheets, access to Jira or Azure DevOps |
 
-Our reports identify people **only by `member_id`**.
+Reports identify people **only by `member_id`**. See the privacy policy on the SprintRunway site for the full details.

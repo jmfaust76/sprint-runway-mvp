@@ -17,6 +17,7 @@ Your goal is to connect Agile delivery signals (velocity, throughput, carryover/
 - **Dashboard & Output Requirements:** The dashboard and the brief must show:
   - Four headline KPIs: total remaining budget, portfolio weekly burn (FTE vs. contractor), products at cliff risk, and unfunded backlog points (Base / Slip).
   - Per-product detail comparing Base and Slip: depletion dates, gap at `period_end`, runway against `period_end` and the cliff buffer, and any contractor decision date.
+  - When `target_release_date` is given: the due date, projected finish (Base / Slip) and schedule status, shown separately from the money risk tier.
   - Recommended PO / Leadership actions per product.
   - A **What Changed / Executive Delta Summary** against the previous export (per client).
   - Data issues and freshness warnings surfaced as found, never silently filled in.
@@ -41,6 +42,11 @@ For each product/squad as of the configured `--as-of-date` (defaults to today):
 - **Scope & Quality Guardrails:**
   - Compare `remaining_backlog_points` against affordable capacity before depletion (`affordable_sprints * effective_net_velocity`).
   - Flag **False Velocity** when nominal velocity is steady but `carryover_pct` or `rework_pct` is high, and **Context-Switching Risk** when team members are split across products (`allocation_pct < 100%`).
+- **Schedule vs. Due Date (optional `target_release_date`, `deadline_type` Hard/Soft in `budgets`):**
+  - Projected finish = as-of + (`remaining_backlog_points` / scenario net velocity) sprints × `sprint_length_weeks`, per scenario. Money does not change the finish date.
+  - Schedule status: **Late** (Base finishes after the due date), **At risk** (Base on time, Slip late), **On track** (both on time), **Can't estimate** (velocity/backlog missing), **No due date**. Never fold schedule into the money risk tier.
+  - For Late products, points to cut = backlog − points deliverable by the earlier of the due date and Base depletion. Flag when Base money runs out before the Base finish. A blank due date (when the column exists) is a data issue, never guessed; a missing column means schedule checks don't run.
+- **Example data:** product IDs starting `EX-` come from the template's example. Brief and dashboard say so; on a free trial, uploads where every product is `EX-` don't use a trial upload (separately capped).
 
 ## 5. Business Plan & Go-To-Market (GTM) Support
 When asked to work on business strategy, investor/pilot materials, or `BUSINESS_PLAN.md`, anchor recommendations on:

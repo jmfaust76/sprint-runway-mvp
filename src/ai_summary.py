@@ -48,6 +48,8 @@ new ones, and never estimate.
 - A negative money_left_at_period_end value is a shortfall; describe it as a positive amount needed \
 (for example "a $2,857 shortfall").
 - Refer to people only by member ID (for example EMP-11). Never guess names or roles beyond what is given.
+- Money risk (risk_tier) and schedule are separate. If a product has a "schedule", you may say whether it \
+finishes by its due date; a "Hard" deadline is a firm commitment, a "Soft" one is a target that can move.
 - If a product's risk tier is "Insufficient Data", say its risk can't be assessed until the missing data is added.
 - Plain, direct business English. No headings, no hype, no exclamation marks, no numbered lists."""
 
@@ -132,11 +134,27 @@ def build_facts(result: fe.ForecastResult) -> dict:
             "decide_on_contractors_by": _iso(first_end - fe.ROLLOFF_DECISION_LEAD) if first_end else None,
             "recommended_actions": list(p["actions"]),
         })
+        due = _as_date(p["target_release_date"])
+        if due:                                   # only when a due date exists, so older facts keep their hash
+            base_v, slip_v = p["base_schedule_variance_days"], p["slip_schedule_variance_days"]
+            weeks = lambda d: round(abs(d) / 7) if d is not None and not pd.isna(d) else None  # noqa: E731
+            products[-1]["schedule"] = {
+                "due_date": _iso(due),
+                "deadline_type": p["deadline_type"],
+                "status": p["schedule_status"],
+                "finishes_normal_pace": _iso(p["base_completion_date"]),
+                "finishes_if_work_slips": _iso(p["slip_completion_date"]),
+                "weeks_late_normal_pace": weeks(base_v) if base_v is not None and not pd.isna(base_v) and base_v > 0 else None,
+                "weeks_late_if_work_slips": weeks(slip_v) if slip_v is not None and not pd.isna(slip_v) and slip_v > 0 else None,
+                "backlog_points_to_cut_to_meet_due_date": (_whole(p["points_to_cut_for_due_date"])
+                                                           if p["schedule_status"] == "Late" else None),
+                "money_runs_out_before_work_finishes": bool(p["money_runs_out_before_finish"]),
+            }
     tiers = P["risk_tier"].value_counts()
     at_risk = P[P["risk_tier"].isin(["Critical", "Warning"])]
     healthy = P[P["risk_tier"] == "Healthy"]
     burn = K["portfolio_weekly_burn"]
-    return {
+    facts = {
         "as_of": cfg.as_of_date.isoformat(),
         "currency": "USD",
         "cliff_buffer_weeks": cfg.cliff_buffer_weeks,
@@ -161,6 +179,11 @@ def build_facts(result: fe.ForecastResult) -> dict:
         },
         "products": products,
     }
+    if K.get("products_with_due_date"):
+        facts["portfolio"]["schedule"] = {"products_with_due_date": int(K["products_with_due_date"]),
+                                          "late": int(K["products_late"]),
+                                          "at_risk_if_work_slips": int(K["products_schedule_at_risk"])}
+    return facts
 
 
 def facts_hash(facts: dict) -> str:

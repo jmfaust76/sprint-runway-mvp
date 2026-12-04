@@ -77,12 +77,13 @@ def trial_started(email: str) -> bool:
 def upload_done(client: pt.Client, up: pt.Upload) -> bool:
     who = f"{client.name} (trial)" if client.trial else client.name
     left = pt.trial_uploads_left(client)
-    lines = [f"{up.uploaded_by} uploaded {up.filename} for {who}.",
+    tag = " [example data]" if up.is_example else ""
+    lines = [f"{up.uploaded_by} uploaded {up.filename} for {who}{tag}.",
              f"Products: {up.products}, at risk: {up.at_risk}.",
              f"Claude summary: {up.summary_status or 'n/a'}."]
     if left is not None:
         lines.append(f"Trial uploads left: {left} of {pt.TRIAL_MAX_UPLOADS}.")
-    return send(f"SprintRunway upload: {who} ({up.at_risk} of {up.products} at risk)", "\n".join(lines))
+    return send(f"SprintRunway upload: {who}{tag} ({up.at_risk} of {up.products} at risk)", "\n".join(lines))
 
 
 def upload_failed(client: pt.Client, uploaded_by: str, filename: str, reason: str) -> bool:

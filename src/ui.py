@@ -545,6 +545,12 @@ def product_card(p, as_of: date, buffer_weeks: float) -> str:
     share = num(p["contractor_share_pct"])
     facts = [("If work slips", f"Runs out {md(slip)}" if slip else "n/a"), ("Weekly burn", money(p["base_weekly_burn"])),
              ("Contractors", f"{share:.0f}% of burn" if share is not None else "n/a"), ("Backlog that fits", fits)]
+    due = as_date(p.get("target_release_date"))
+    if due is not None:
+        status = p.get("schedule_status")
+        kind = " (hard)" if p.get("deadline_type") == "Hard" else ""
+        facts += [("Due", f"{md(due)}{kind}"),
+                  ("Schedule", status if status in ("Late", "At risk", "On track") else "Can’t estimate")]
     facts_html = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in facts)
     note = ""
     dec = decision(p)
@@ -730,6 +736,45 @@ def headline(P: pd.DataFrame, K: dict) -> str:
     return f"{n_risk} of {n} products may run out of money before {when}."
 
 
+def schedule_line(P: pd.DataFrame, K: dict) -> str:
+    """One sentence on due dates, or '' when no product has one."""
+    n = int(K.get("products_with_due_date", 0) or 0)
+    if not n:
+        return ""
+    late, risk = int(K["products_late"]), int(K["products_schedule_at_risk"])
+    if not late and not risk:
+        return f"All {plural(n, 'product')} with a due date should finish on time."
+    bits = []
+    if late:
+        bits.append(f"{plural(late, 'product')} will miss {'its' if late == 1 else 'their'} due date")
+    if risk:
+        bits.append(f"{risk} more {'is' if risk == 1 else 'are'} late if work slips")
+    return "; ".join(bits).capitalize() + "."
+
+
+def schedule_text(p) -> str:
+    """Short schedule phrase for a product row or card ('' with no due date)."""
+    due, status = as_date(p.get("target_release_date")), p.get("schedule_status")
+    if due is None:
+        return ""
+    kind = "hard deadline" if p.get("deadline_type") == "Hard" else "due"
+    if status == "Late":
+        return f"{kind.capitalize()} {md(due)}: {fe_weeks(p['base_schedule_variance_days'])} late at today’s pace."
+    if status == "At risk":
+        return f"{kind.capitalize()} {md(due)}: on time, but {fe_weeks(p['slip_schedule_variance_days'])} late if work slips."
+    if status == "On track":
+        return f"{kind.capitalize()} {md(due)}: on track (finishes {md(as_date(p['base_completion_date']))})."
+    return f"{kind.capitalize()} {md(due)}: finish date can’t be estimated yet."
+
+
+def fe_weeks(days) -> str:
+    days = abs(int(days or 0))
+    if days < 7:
+        return plural(days, "day")
+    w = round(days / 7)
+    return f"~{plural(w, 'week')}"
+
+
 def decisions(P: pd.DataFrame, as_of: date) -> list[tuple[date | None, str]]:
     """Dated leadership decisions, straight from the forecast. Undated ones sort last."""
     out: list[tuple[date | None, str]] = []
@@ -747,6 +792,18 @@ def decisions(P: pd.DataFrame, as_of: date) -> list[tuple[date | None, str]]:
                              f"or plan a controlled wind-down."))
         elif p["risk_tier"] == "Warning" and slip_gap is not None and slip_gap < 0:
             out.append((slip, f"Set aside {money(-slip_gap)} for {pid} in case work slips."))
+        due, status = as_date(p.get("target_release_date")), p.get("schedule_status")
+        hard = p.get("deadline_type") == "Hard"
+        if due is not None and status == "Late":
+            cut = num(p.get("points_to_cut_for_due_date"))
+            fix = f"Cut about {cut:.0f} points of scope" if cut else "Re-plan the scope"
+            out.append((as_of, f"{pid} misses its {'hard ' if hard else ''}{md(due)} due date by "
+                               f"{fe_weeks(p['base_schedule_variance_days'])}. {fix}, or "
+                               f"{'add capacity' if hard else 'move the date'}."))
+        elif due is not None and status == "At risk":
+            out.append((None, f"{pid} is on time for {md(due)} only if work doesn’t slip "
+                              f"({fe_weeks(p['slip_schedule_variance_days'])} late if it does). Put must-haves first"
+                              f"{', and hold back contingency capacity' if hard else ''}."))
     healthy = P[P["risk_tier"] == "Healthy"]
     surplus = healthy["base_gap_at_period_end"].clip(lower=0).sum(skipna=True)
     pes = period_ends(P)
@@ -763,13 +820,18 @@ def leadership_top(P: pd.DataFrame, K: dict, as_of: date) -> str:
     nums = [
         ("Money left", money(K["total_remaining_budget"])),
         ("Products at risk", f"{int(K['products_at_cliff_risk'])} of {int(K['product_count'])}"),
-        ("First decision due", ("overdue" if first < as_of else md(first)) if first else "None"),
+        ("First decision due", ("overdue" if first < as_of else "Today" if first == as_of else md(first))
+         if first else "None"),
     ]
     cells = "".join(f'<div class="sr-lead-num"><span class="sr-muted">{k}</span><b>{v}</b></div>' for k, v in nums)
     sub = ""
     if len(risk):
         sub = (f'<p class="sr-support">At-risk: {", ".join(short(x) for x in risk["product_id"])}. '
                f'Decisions and dates are below.</p>')
+    sched = schedule_line(P, K)
+    if sched:
+        sub += f'<p class="sr-support">{sched}</p>'
+
     return f'{panel_head("The headline")}<p class="sr-lead-head">{headline(P, K)}</p>{sub}<div class="sr-lead-nums">{cells}</div>'
 
 
@@ -780,7 +842,7 @@ def decisions_panel(P: pd.DataFrame, as_of: date) -> str:
     items = []
     for d, what in decs:
         late = d is not None and d < as_of
-        when = "Overdue" if late else (f"By {md(d)}" if d else "Soon")
+        when = "Overdue" if late else ("Today" if d == as_of else f"By {md(d)}" if d else "Soon")
         items.append(f'<li><span class="sr-when{" sr-late" if late else ""}">{when}</span><span class="sr-what">{what}</span></li>')
     right = '<span class="sr-muted">Soonest first</span>'
     return f'{panel_head("Decisions needed", right)}<ol class="sr-decisions">{"".join(items)}</ol>'
@@ -807,9 +869,12 @@ def product_rows(P: pd.DataFrame) -> str:
         else:
             date_txt = f"Funded to {md(dep)}" if dep else f"Funded past {md(pe)}"
             say = f"On track, with {money(gap)} left at {md(pe)}." if gap is not None and pe else "On track."
+        sched = schedule_text(p)
+        sched_html = f'<div class="sr-row-say">{sched}</div>' if sched else ""
         rows.append(f'<div class="sr-row"><div>{chip(tier)}</div><div class="sr-row-name"><b>{pid}</b>'
                     f'<span class="sr-muted">{escape(str(p["product_name"]))}</span></div>'
-                    f'<div><div class="sr-row-date">{date_txt}</div><div class="sr-row-say">{say}</div></div></div>')
+                    f'<div><div class="sr-row-date">{date_txt}</div><div class="sr-row-say">{say}</div>'
+                    f'{sched_html}</div></div>')
     right = '<span class="sr-muted">Riskiest first</span>'
     return f'{panel_head("Products at a glance", right)}<div class="sr-rows">{"".join(rows)}</div>'
 
@@ -835,7 +900,7 @@ for leadership. This page explains what we collect, why, and how to have it dele
   We use your email only to decide which private page you can see. We don't receive your Google password,
   contacts, files or anything else from your Google account.
 - **The spreadsheet you upload.** The template asks for product budgets, allocation percentages,
-  hourly rates (role averages are fine), contract end dates and sprint metrics. It does not need real
+  hourly rates (role averages are fine), contract end dates, optional due dates and sprint metrics. It does not need real
   names: the name column accepts any label, such as "Contractor Dev 1".
 - **What we compute from it.** Your forecast, brief and summary, plus a record of each upload
   (file name, who uploaded it and when) so we can show what changed since last time.
@@ -844,7 +909,14 @@ The public demo uses a fictional company and doesn't ask you to sign in or uploa
 
 ### How we use it
 
-Only to produce and show your forecast, brief and history, and to reply when you contact us.
+Only to produce and show your forecast, brief and history, to follow up with you, and to reply when you
+contact us.
+
+**Email alerts to us.** When someone starts a free trial or uploads a spreadsheet, we email ourselves a short
+alert so we can follow up. It contains your email address, your company name (if set up), the file name,
+how many products the file has and how many are at risk, whether the summary was written, and, if an upload
+fails, the reason. It never contains your spreadsheet's contents or the names in it. These alerts are sent
+through our Gmail account (Google).
 We don't sell your data, use it for advertising, or share it with other clients. Each email address
 sees only its own company's page.
 
@@ -856,7 +928,7 @@ sees only its own company's page.
 - **Anthropic (Claude)** writes the plain-English summary. It receives your *computed results*
   (product names, dollar amounts, dates and member IDs), not the names in your spreadsheet.
   Anthropic's commercial terms say API inputs aren't used to train its models.
-- **Google** handles sign-in.
+- **Google** handles sign-in, and Gmail carries the email alerts described above.
 
 Each of these providers has its own privacy policy and security practices.
 

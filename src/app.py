@@ -25,6 +25,7 @@ import forecast_engine as fe
 import notify
 import portal as pt
 import ui
+import workbook
 
 st.set_page_config(page_title="SprintRunway", page_icon="📉", layout="wide", initial_sidebar_state="collapsed")
 st.html(ui.CSS)
@@ -46,6 +47,11 @@ if st.query_params.get("page") == "privacy":
     st.stop()
 
 DEFAULT_AS_OF = date(2026, 11, 21)
+SCHEDULE_TABLE_LABEL = {"Late": "🔴 Late", "At risk": "🟠 At risk", "On track": "🟢 On track",
+                        "Can't estimate": "⚪ Can't estimate", "No due date": "— No due date"}
+SCHEDULE_MD = {"Late": ":red[:material/event_busy:]", "At risk": ":orange[:material/schedule:]",
+               "On track": ":green[:material/event_available:]", "Can't estimate": ":violet[:material/help:]",
+               "No due date": ""}
 TIER_TABLE_LABEL = {"Critical": "🔴 Critical", "Warning": "🟠 Warning", "Healthy": "🟢 Healthy",
                     "Insufficient Data": "🟣 No data"}
 TIER_MD = {"Critical": ":red[:material/error:]", "Warning": ":orange[:material/warning:]",
@@ -129,7 +135,10 @@ def _signed_in_email() -> str:
 
 
 try:
-    store = pt.make_store() if PORTAL_ON else None
+    if DEV_USER:    # local testing never touches the live bucket, even when .env holds the Supabase keys
+        store = pt.LocalStore(os.environ.get("SPRINTRUNWAY_PORTAL_DIR", pt.DEFAULT_PORTAL_DIR))
+    else:
+        store = pt.make_store() if PORTAL_ON else None
 except pt.PortalError as exc:
     st.error(str(exc))
     st.stop()
@@ -209,6 +218,22 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium", ke
 CAN_WRITE = not DEMO_MODE and view_client is None     # local files only; portal briefs are written at upload
 
 
+@st.cache_data(show_spinner=False)
+def _example_bytes(day: date) -> bytes:
+    """The filled-in example, dated relative to today so it always shows Critical, Warning and Healthy."""
+    return workbook.example_workbook(day)
+
+
+def template_buttons(key: str) -> None:
+    with st.container(horizontal=True, gap="small"):
+        st.download_button("Blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
+                           icon=":material/download:", key=f"tmpl_{key}",
+                           help="Has an Example tab showing a filled-in workbook.")
+        st.download_button("Filled-in example", _example_bytes(date.today()),
+                           file_name=workbook.EXAMPLE_FILENAME, icon=":material/description:", key=f"ex_{key}",
+                           help="A made-up company you can upload as-is to see a full dashboard.")
+
+
 def upload_panel(client: pt.Client, first_time: bool) -> None:
     """Template download + upload. A good file is kept, forecast, briefed and summarized; a bad one is not kept."""
     left = pt.trial_uploads_left(client)
@@ -217,13 +242,13 @@ def upload_panel(client: pt.Client, first_time: bool) -> None:
         st.markdown(f"**Welcome{who}.** Fill in the template, upload it here, and your leadership "
                     "view and brief appear in about a minute.")
     if left is not None:
-        st.caption(f"Free trial: {left} of {pt.TRIAL_MAX_UPLOADS} uploads left. Only you can see this page.")
+        st.caption(f"Free trial: {left} of {pt.TRIAL_MAX_UPLOADS} uploads left. Uploading the filled-in example "
+                   "is free. Only you can see this page.")
         if left == 0:
             st.info("You've used all your trial uploads. Reply to us to keep going with a full SprintRunway page.",
                     icon=":material/hourglass_empty:")
             return
-    st.download_button("Download the blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
-                       icon=":material/download:", key=f"tmpl_{first_time}")
+    template_buttons(f"up_{first_time}")
     f = st.file_uploader("Upload your filled-in template (.xlsx)", type=["xlsx"], key=f"up_{first_time}")
     st.caption("Your file is stored privately for your company only, so we can show what changed next time. "
                "Claude writes the summary from your computed results (product names, amounts, dates, member IDs), "
@@ -265,9 +290,7 @@ def manage_clients() -> None:
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
             st.caption("No clients yet. Add the first one below.")
-        st.download_button("Download the blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
-                           icon=":material/download:", key="tmpl_admin",
-                           help="The same workbook clients fill in and upload. Handy for emailing to a prospect.")
+        template_buttons("admin")
     with st.container(key="sr-panel-addclient"):
         st.html(ui.panel_head("Add or update a client"))
         with st.form("add_client", clear_on_submit=True):
@@ -376,6 +399,10 @@ strip_slot.html(ui.info_strip(as_of, P, max(synced) if synced else None))
 if DEMO_MODE and view_client is None:
     st.info("**This is a demo with a fictional company.** Want this for your own teams? "
             "Send us one spreadsheet and get your brief in minutes.", icon=":material/science:")
+if fe.is_example_data(bundle.budgets):          # the bundled demo uses PROD- IDs, so never here
+    st.warning("**This looks like the SprintRunway example data, not your company's numbers.** "
+               "Download the blank template and enter your own products to see your real forecast.",
+               icon=":material/info:")
 if result.freshness_warnings or result.issues:
     n_notes = len(result.freshness_warnings) + len(result.issues)
     st.warning(f"**Data needs attention:** {n_notes} note{'s' if n_notes != 1 else ''} about the inputs. "
@@ -512,6 +539,18 @@ with tab_products:
             b.metric("Runs out (if work slips)", fe._fmt_date(p["slip_depletion_date"]))
             c.metric("Backlog that fits", f"{fe._fmt_num(p['base_deliverable_points'], 0)} / "
                                           f"{fe._fmt_num(p['remaining_backlog_points'], 0)} pts")
+            if p["target_release_date"] is not None:
+                kind = f" ({p['deadline_type'].lower()} deadline)" if p["deadline_type"] else ""
+                d, e, f_ = st.columns(3)
+                d.metric(f"Due{kind}", fe._fmt_date(p["target_release_date"]))
+                e.metric("Finishes (normal pace)", fe._fmt_date(p["base_completion_date"]))
+                f_.metric("Finishes (if work slips)", fe._fmt_date(p["slip_completion_date"]))
+                st.markdown(f"{SCHEDULE_MD[p['schedule_status']]} **Schedule: {p['schedule_status']}.** "
+                            f"{p['schedule_reason']}")
+                if p["money_runs_out_before_finish"]:
+                    st.markdown(":red[:material/savings:] **Money runs out before the work finishes** "
+                                f"({fe._fmt_date(p['base_depletion_date'])} vs. "
+                                f"{fe._fmt_date(p['base_completion_date'])}).")
             if fe.has_flag(p["false_velocity"]):
                 st.markdown(f":orange[:material/warning:] **False Velocity:** {p['false_velocity']}")
             if p["context_switching"]:
@@ -565,12 +604,19 @@ with tab_products:
             "Backlog pts": P["remaining_backlog_points"],
             "Flags": P.apply(_flags, axis=1),
         })
+        if P["target_release_date"].notna().any():          # only when the file has due dates
+            table.insert(2, "Due", P["target_release_date"].map(lambda d: d.isoformat() if d else "—")
+                         + P["deadline_type"].map(lambda k: f" ({k})" if k else ""))
+            table.insert(3, "Schedule", P["schedule_status"].map(SCHEDULE_TABLE_LABEL))
+            table.insert(4, "Finishes (Base)", P["base_completion_date"])
         st.dataframe(
             table, hide_index=True, height=(len(table) + 1) * 35 + 3,
             column_config={
                 "Weekly burn": st.column_config.NumberColumn(format="$%,.0f"),
                 "Gap @ period end": st.column_config.NumberColumn(format="$%,.0f", help="+ surplus / − shortfall (Base)"),
                 "Base depletion": st.column_config.DateColumn(format="YYYY-MM-DD"),
+                "Finishes (Base)": st.column_config.DateColumn(format="YYYY-MM-DD",
+                                                               help="When the backlog is done at today's net velocity"),
                 "Slip depletion": st.column_config.DateColumn(format="YYYY-MM-DD"),
                 "Base variance (wks)": st.column_config.NumberColumn(format="%+.1f", help="Depletion vs period_end"),
                 "Contractor share": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),

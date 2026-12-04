@@ -29,6 +29,7 @@ import forecast_engine as fe
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 TRIAL_MAX_UPLOADS = 3
+TRIAL_MAX_EXAMPLE_UPLOADS = 3     # uploading the example doesn't use a trial upload, but isn't unlimited either
 DEFAULT_PORTAL_DIR = Path("~/sprintrunway-portal").expanduser()
 
 
@@ -40,6 +41,7 @@ class Client:
     created_at_utc: str = ""
     trial: bool = False               # started by the person themselves; capped uploads
     trial_uploads_used: int = 0       # successful uploads; deleting data doesn't reset it
+    trial_example_uploads_used: int = 0   # uploads of the example file: free, but capped separately
 
 
 @dataclass
@@ -53,6 +55,7 @@ class Upload:
     at_risk: int = 0
     changes: list[str] = field(default_factory=list)
     summary_status: str = ""          # "written", "rejected", "skipped: <reason>", "failed: <reason>"
+    is_example: bool = False          # the template's example data (product IDs starting EX-)
 
 
 class PortalError(Exception):
@@ -260,9 +263,6 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
         raise PortalError("That file is over 10 MB. The template should be much smaller; check it's the right file.")
     if not data:
         raise PortalError("That file is empty.")
-    if trial_uploads_left(client) == 0:
-        raise PortalError(f"Your free trial includes {TRIAL_MAX_UPLOADS} uploads, and you've used them all. "
-                          "Reply to us to keep going with a full SprintRunway page.")
 
     up = store.add_upload(client.client_id, filename, data, uploaded_by)
     try:
@@ -270,6 +270,16 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
     except fe.InputSourceError as exc:
         store.remove_upload(client.client_id, up)
         raise PortalError(f"We couldn't use this file: {exc}") from exc
+    up.is_example = fe.is_example_data(bundle.budgets, every=True)
+    if client.trial:                                     # caps are checked once we know what the file is
+        if up.is_example and client.trial_example_uploads_used >= TRIAL_MAX_EXAMPLE_UPLOADS:
+            store.remove_upload(client.client_id, up)
+            raise PortalError(f"You've uploaded the example {TRIAL_MAX_EXAMPLE_UPLOADS} times. "
+                              "Fill in the blank template with your own numbers to see your real forecast.")
+        if not up.is_example and trial_uploads_left(client) == 0:
+            store.remove_upload(client.client_id, up)
+            raise PortalError(f"Your free trial includes {TRIAL_MAX_UPLOADS} uploads, and you've used them all. "
+                              "Reply to us to keep going with a full SprintRunway page.")
 
     out = store.output_dir(client.client_id)
     result = fe.run_forecast(bundle, cfg, out)          # compares with the previous upload's snapshot
@@ -298,9 +308,13 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
     store.update_upload(client.client_id, up)
     if client.trial:                                     # count only uploads that worked
         fresh = next((c for c in store.clients() if c.client_id == client.client_id), client)
-        fresh.trial_uploads_used += 1
+        if up.is_example:
+            fresh.trial_example_uploads_used += 1
+        else:
+            fresh.trial_uploads_used += 1
         store.save_client(fresh)
         client.trial_uploads_used = fresh.trial_uploads_used
+        client.trial_example_uploads_used = fresh.trial_example_uploads_used
     return up
 
 
