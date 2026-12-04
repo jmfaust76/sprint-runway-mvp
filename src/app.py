@@ -13,12 +13,24 @@ server's filesystem are hidden.
 
 from __future__ import annotations
 
+import importlib
 import os
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+
+# Streamlit Cloud can keep an old copy of a helper module after a deploy (the app then fails on a name
+# the new code added). Reload, in dependency order, any helper loaded by an older run or whose file has
+# changed since it was loaded. reload() updates the module in place, so other modules' references see it.
+_HELPERS = ("forecast_engine", "ui", "ai_summary", "portal", "notify", "workbook")
+_HERE = Path(__file__).resolve().parent
+for _name in _HELPERS:
+    _mod = sys.modules.get(_name)
+    if _mod is not None and getattr(_mod, "_sr_mtime", None) != (_HERE / f"{_name}.py").stat().st_mtime:
+        importlib.reload(_mod)
 
 import ai_summary as ai
 import forecast_engine as fe
@@ -26,6 +38,9 @@ import notify
 import portal as pt
 import ui
 import workbook
+
+for _name in _HELPERS:
+    sys.modules[_name]._sr_mtime = (_HERE / f"{_name}.py").stat().st_mtime
 
 st.set_page_config(page_title="SprintRunway", page_icon="📉", layout="wide", initial_sidebar_state="collapsed")
 st.html(ui.CSS)
