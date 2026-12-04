@@ -812,3 +812,67 @@ def product_rows(P: pd.DataFrame) -> str:
                     f'<div><div class="sr-row-date">{date_txt}</div><div class="sr-row-say">{say}</div></div></div>')
     right = '<span class="sr-muted">Riskiest first</span>'
     return f'{panel_head("Products at a glance", right)}<div class="sr-rows">{"".join(rows)}</div>'
+
+
+# --------------------------------------------------------------------------------------
+# Privacy policy (public page at ?page=privacy; Google requires a link before publishing sign-in)
+# --------------------------------------------------------------------------------------
+PRIVACY_EFFECTIVE = "December 3, 2026"
+
+
+def privacy_policy(contact: str) -> str:
+    """Plain-language policy that describes what the app actually does. `contact` is Markdown."""
+    return f"""# SprintRunway privacy policy
+
+*Effective {PRIVACY_EFFECTIVE}*
+
+SprintRunway turns a team's budget, staffing and sprint numbers into a runway forecast and a short brief
+for leadership. This page explains what we collect, why, and how to have it deleted.
+
+### What we collect
+
+- **Your sign-in details.** When you sign in with Google, we receive your **email address and name**.
+  We use your email only to decide which private page you can see. We don't receive your Google password,
+  contacts, files or anything else from your Google account.
+- **The spreadsheet you upload.** The template asks for product budgets, allocation percentages,
+  hourly rates (role averages are fine), contract end dates and sprint metrics. It does not need real
+  names: the name column accepts any label, such as "Contractor Dev 1".
+- **What we compute from it.** Your forecast, brief and summary, plus a record of each upload
+  (file name, who uploaded it and when) so we can show what changed since last time.
+
+The public demo uses a fictional company and doesn't ask you to sign in or upload anything.
+
+### How we use it
+
+Only to produce and show your forecast, brief and history, and to reply when you contact us.
+We don't sell your data, use it for advertising, or share it with other clients. Each email address
+sees only its own company's page.
+
+### Who processes it for us
+
+- **Streamlit Community Cloud** (Snowflake) hosts the website.
+- **Supabase** stores uploaded spreadsheets and results in a private storage bucket that isn't
+  reachable from the public internet without our secret key.
+- **Anthropic (Claude)** writes the plain-English summary. It receives your *computed results*
+  (product names, dollar amounts, dates and member IDs), not the names in your spreadsheet.
+  Anthropic's commercial terms say API inputs aren't used to train its models.
+- **Google** handles sign-in.
+
+Each of these providers has its own privacy policy and security practices.
+
+### How long we keep it, and how to delete it
+
+We keep your uploads so we can show what changed between uploads. You can delete every uploaded
+spreadsheet, brief and summary for your company at any time: **Reports tab → Delete my company's data**.
+To have your sign-in removed as well, contact us and we'll do it.
+
+### Cookies
+
+We use cookies only to keep you signed in and to protect the site against forged requests.
+We don't use advertising or tracking cookies. The hosting provider may keep standard technical logs
+and usage statistics under its own policy.
+
+### Changes and contact
+
+If this policy changes, we'll update the date at the top. Questions or deletion requests: {contact}.
+"""

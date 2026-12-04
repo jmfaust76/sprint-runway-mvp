@@ -14,6 +14,7 @@ Storage is behind the `Store` interface so it can move to a hosted service witho
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import ai_summary as ai
 import forecast_engine as fe
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+TRIAL_MAX_UPLOADS = 3
 DEFAULT_PORTAL_DIR = Path("~/sprintrunway-portal").expanduser()
 
 
@@ -36,6 +38,8 @@ class Client:
     name: str
     emails: list[str] = field(default_factory=list)
     created_at_utc: str = ""
+    trial: bool = False               # started by the person themselves; capped uploads
+    trial_uploads_used: int = 0       # successful uploads; deleting data doesn't reset it
 
 
 @dataclass
@@ -114,10 +118,7 @@ class LocalStore:
 
     def save_client(self, client: Client) -> None:
         others = [c for c in self.clients() if c.client_id != client.client_id]
-        taken = {e for c in others for e in c.emails}
-        clash = sorted(set(client.emails) & taken)
-        if clash:
-            raise PortalError(f"Already set up for another client: {', '.join(clash)}")
+        _check_email_clash(client, others)
         if not client.created_at_utc:
             client.created_at_utc = _now()
         self._write_clients(sorted(others + [client], key=lambda c: c.name.lower()))
@@ -177,6 +178,16 @@ class LocalStore:
             shutil.rmtree(d)
 
 
+def _check_email_clash(client: Client, others: list[Client]) -> None:
+    trials = sorted(e for c in others if c.trial for e in set(client.emails) & set(c.emails))
+    if trials:
+        raise PortalError(f"These emails already have a free trial: {', '.join(trials)}. "
+                          "Use \"Convert a trial\" below to make it a full client and keep their uploads.")
+    clash = sorted(e for c in others for e in set(client.emails) & set(c.emails))
+    if clash:
+        raise PortalError(f"Already set up for another client: {', '.join(clash)}")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -191,6 +202,45 @@ def admin_emails() -> set[str]:
 def client_for(store: Store, email: str) -> Client | None:
     email = normalize_email(email)
     return next((c for c in store.clients() if email in c.emails), None)
+
+
+def trials_enabled() -> bool:
+    """Anyone who signs in and isn't on the access list gets their own private trial page (default on)."""
+    return os.environ.get("SPRINTRUNWAY_TRIALS", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def start_trial(store: Store, email: str) -> Client:
+    """A private trial page for exactly this email (never shared by company domain)."""
+    email = normalize_email(email)
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise PortalError("We couldn't read your email address from the sign-in.")
+    existing = client_for(store, email)
+    if existing:
+        return existing
+    tag = hashlib.sha256(email.encode()).hexdigest()[:8]
+    client = Client(client_id=f"trial-{tag}", name=email, emails=[email], trial=True)
+    store.save_client(client)
+    return client
+
+
+def trial_uploads_left(client: Client) -> int | None:
+    """None for full clients (no cap)."""
+    return max(0, TRIAL_MAX_UPLOADS - client.trial_uploads_used) if client.trial else None
+
+
+def convert_trial(store: Store, client_id: str, name: str, emails: list[str]) -> Client:
+    """Turn a trial into a full client, keeping its uploads and history."""
+    client = next((c for c in store.clients() if c.client_id == client_id), None)
+    if client is None or not client.trial:
+        raise PortalError("That trial no longer exists.")
+    if not name.strip():
+        raise PortalError("Give the client a company name.")
+    if any(c.name.lower() == name.strip().lower() and c.client_id != client_id for c in store.clients()):
+        raise PortalError(f"There's already a client called {name.strip()}.")
+    client.name, client.trial = name.strip(), False
+    client.emails = sorted(set(client.emails) | set(emails))
+    store.save_client(client)
+    return client
 
 
 def latest_upload(store: Store, client_id: str) -> Upload | None:
@@ -210,6 +260,9 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
         raise PortalError("That file is over 10 MB. The template should be much smaller; check it's the right file.")
     if not data:
         raise PortalError("That file is empty.")
+    if trial_uploads_left(client) == 0:
+        raise PortalError(f"Your free trial includes {TRIAL_MAX_UPLOADS} uploads, and you've used them all. "
+                          "Reply to us to keep going with a full SprintRunway page.")
 
     up = store.add_upload(client.client_id, filename, data, uploaded_by)
     try:
@@ -243,6 +296,11 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
     fe.write_outputs(result, bundle, out, summary_text)  # brief + CSV + snapshot for next time
     store.save_outputs(client.client_id)
     store.update_upload(client.client_id, up)
+    if client.trial:                                     # count only uploads that worked
+        fresh = next((c for c in store.clients() if c.client_id == client.client_id), client)
+        fresh.trial_uploads_used += 1
+        store.save_client(fresh)
+        client.trial_uploads_used = fresh.trial_uploads_used
     return up
 
 
@@ -316,9 +374,7 @@ class SupabaseStore:
 
     def save_client(self, client: Client) -> None:
         others = [c for c in self.clients() if c.client_id != client.client_id]
-        clash = sorted(set(client.emails) & {e for c in others for e in c.emails})
-        if clash:
-            raise PortalError(f"Already set up for another client: {', '.join(clash)}")
+        _check_email_clash(client, others)
         if not client.created_at_utc:
             client.created_at_utc = _now()
         self._write_clients(sorted(others + [client], key=lambda c: c.name.lower()))

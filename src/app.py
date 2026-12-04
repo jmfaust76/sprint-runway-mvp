@@ -28,6 +28,22 @@ import ui
 st.set_page_config(page_title="SprintRunway", page_icon="📉", layout="wide", initial_sidebar_state="collapsed")
 st.html(ui.CSS)
 
+PRIVACY_LINK = "[Privacy policy](?page=privacy)"
+
+
+def _support_email() -> str:
+    """Contact address for the privacy page: SPRINTRUNWAY_SUPPORT_EMAIL, else the first admin (kept out of the repo)."""
+    explicit = pt.normalize_email(os.environ.get("SPRINTRUNWAY_SUPPORT_EMAIL", ""))
+    admins = sorted(pt.admin_emails())
+    return explicit or (admins[0] if admins else "")
+
+
+if st.query_params.get("page") == "privacy":
+    contact = _support_email()
+    st.markdown(ui.privacy_policy(f"**{contact}**" if contact else "the support email on the Google sign-in screen"))
+    st.markdown("[← Back to SprintRunway](?)")
+    st.stop()
+
 DEFAULT_AS_OF = date(2026, 11, 21)
 TIER_TABLE_LABEL = {"Critical": "🔴 Critical", "Warning": "🟠 Warning", "Healthy": "🟢 Healthy",
                     "Insufficient Data": "🟣 No data"}
@@ -119,6 +135,12 @@ except pt.PortalError as exc:
 EMAIL = _signed_in_email() if PORTAL_ON else ""
 IS_ADMIN = bool(EMAIL) and EMAIL in pt.admin_emails()
 PORTAL_CLIENT = pt.client_for(store, EMAIL) if EMAIL and not IS_ADMIN else None
+if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None and pt.trials_enabled():
+    try:
+        PORTAL_CLIENT = pt.start_trial(store, EMAIL)      # their own private page, capped uploads
+    except pt.PortalError as exc:
+        st.error(str(exc))
+        st.stop()
 if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None:
     st.html(ui.CSS)
     with st.container(key="sr-panel-unknown"):
@@ -129,6 +151,10 @@ if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None:
             st.button("Sign out", on_click=st.logout, key="signout_unknown")
     st.stop()
 
+def _client_label(c: pt.Client) -> str:
+    return f"{c.name} (trial)" if c.trial else c.name
+
+
 # --------------------------------------------------------------------------------------
 # Top bar — brand, client, scenario, upload / Write reports, sign-in
 # --------------------------------------------------------------------------------------
@@ -137,14 +163,14 @@ view_client: pt.Client | None = PORTAL_CLIENT     # the portal client whose page
 with st.container(horizontal=True, vertical_alignment="center", gap="medium", key="sr-topbar"):
     st.html(ui.brand(), width="content")
     if PORTAL_CLIENT:
-        st.html(f'<span class="sr-chip" style="background: #eef5fd">{ui.escape(PORTAL_CLIENT.name)}</span>',
-                width="content")
+        chip = "Free trial" if PORTAL_CLIENT.trial else PORTAL_CLIENT.name
+        st.html(f'<span class="sr-chip" style="background: #eef5fd">{ui.escape(chip)}</span>', width="content")
         choice = PORTAL_CLIENT.name
     elif DEMO_MODE and not IS_ADMIN:
         st.html('<span class="sr-chip" style="background: #eef5fd">Demo with sample data</span>', width="content")
         choice = SAMPLE_CHOICE
     else:
-        portal_names = {c.name: c for c in store.clients()} if IS_ADMIN else {}
+        portal_names = {_client_label(c): c for c in store.clients()} if IS_ADMIN else {}
         local = [] if DEMO_MODE else [*_client_folders(), CUSTOM_CHOICE]
         options = [SAMPLE_CHOICE, *([MANAGE_CHOICE] if IS_ADMIN else []), *portal_names, *local]
         choice = st.selectbox("Client", options, key="client", label_visibility="collapsed", width=240,
@@ -183,15 +209,23 @@ CAN_WRITE = not DEMO_MODE and view_client is None     # local files only; portal
 
 def upload_panel(client: pt.Client, first_time: bool) -> None:
     """Template download + upload. A good file is kept, forecast, briefed and summarized; a bad one is not kept."""
+    left = pt.trial_uploads_left(client)
     if first_time:
-        st.markdown(f"**Welcome, {client.name}.** Fill in the template, upload it here, and your leadership "
+        who = "" if client.trial else f", {client.name}"
+        st.markdown(f"**Welcome{who}.** Fill in the template, upload it here, and your leadership "
                     "view and brief appear in about a minute.")
+    if left is not None:
+        st.caption(f"Free trial: {left} of {pt.TRIAL_MAX_UPLOADS} uploads left. Only you can see this page.")
+        if left == 0:
+            st.info("You've used all your trial uploads. Reply to us to keep going with a full SprintRunway page.",
+                    icon=":material/hourglass_empty:")
+            return
     st.download_button("Download the blank template", TEMPLATE_PATH.read_bytes(), file_name=TEMPLATE_PATH.name,
                        icon=":material/download:", key=f"tmpl_{first_time}")
     f = st.file_uploader("Upload your filled-in template (.xlsx)", type=["xlsx"], key=f"up_{first_time}")
     st.caption("Your file is stored privately for your company only, so we can show what changed next time. "
                "Claude writes the summary from your computed results (product names, amounts, dates, member IDs), "
-               "never people's names. You can delete your data at any time on the Reports tab.")
+               "never people's names. You can delete your data at any time on the Reports tab. " + PRIVACY_LINK)
     if f is None or st.session_state.get("processed_upload") == f.file_id:
         return
     with st.spinner("Reading your spreadsheet and writing your brief…"):
@@ -214,7 +248,10 @@ def manage_clients() -> None:
         for c in store.clients():
             ups = store.uploads(c.client_id)
             last = ups[-1] if ups else None
-            rows.append({"Client": c.name, "Emails": ", ".join(c.emails), "Uploads": len(ups),
+            left = pt.trial_uploads_left(c)
+            rows.append({"Client": c.name, "Type": "Trial" if c.trial else "Client",
+                         "Trial uploads left": "" if left is None else left,
+                         "Emails": ", ".join(c.emails), "Uploads": len(ups),
                          "Last upload (UTC)": last.uploaded_at_utc if last else "",
                          "By": last.uploaded_by if last else "", "Summary": last.summary_status if last else ""})
         if rows:
@@ -232,19 +269,37 @@ def manage_clients() -> None:
             if st.form_submit_button("Save client", type="primary"):
                 try:
                     cid = pt.slug(name)
-                    existing = next((c for c in store.clients() if c.client_id == cid), None)
-                    store.save_client(pt.Client(client_id=cid, name=name.strip(), emails=pt.parse_emails(emails),
+                    existing = next((c for c in store.clients() if not c.trial and
+                                     (c.client_id == cid or c.name.lower() == name.strip().lower())), None)
+                    store.save_client(pt.Client(client_id=existing.client_id if existing else cid, name=name.strip(),
+                                                emails=pt.parse_emails(emails),
                                                 created_at_utc=existing.created_at_utc if existing else ""))
                     st.success(f"Saved {name.strip()}. They can now sign in with those emails.")
                 except pt.PortalError as exc:
                     st.error(str(exc))
+    trials = [c for c in store.clients() if c.trial]
+    if trials:
+        with st.container(key="sr-panel-convert"):
+            st.html(ui.panel_head("Convert a trial", '<span class="sr-muted">Keeps their uploads and history</span>'))
+            with st.form("convert_trial"):
+                pick = st.selectbox("Trial", [c.name for c in trials])
+                company = st.text_input("Company name")
+                more = st.text_area("Teammates' emails to add (optional)")
+                if st.form_submit_button("Make full client", type="primary"):
+                    try:
+                        c = next(c for c in trials if c.name == pick)
+                        pt.convert_trial(store, c.client_id, company, pt.parse_emails(more))
+                        st.success(f"{company.strip()} is now a full client with no upload limit.")
+                    except pt.PortalError as exc:
+                        st.error(str(exc))
     if store.clients():
         with st.container(key="sr-panel-removeclient"):
             st.html(ui.panel_head("Remove a client"))
-            pick = st.selectbox("Client to remove", [c.name for c in store.clients()], key="rm_pick")
+            labels = {_client_label(c): c for c in store.clients()}
+            pick = st.selectbox("Client to remove", list(labels), key="rm_pick")
             wipe = st.checkbox("Also delete all their uploaded files and briefs (can't be undone)", key="rm_wipe")
             if st.button("Remove client", key="rm_go"):
-                c = next(c for c in store.clients() if c.name == pick)
+                c = labels[pick]
                 store.remove_client(c.client_id)
                 if wipe:
                     store.delete_client_data(c.client_id)
@@ -576,7 +631,7 @@ with tab_reports, st.container(key="sr-panel-reports"):
     if view_client is not None and (PORTAL_CLIENT is not None or IS_ADMIN):
         with st.expander("Delete " + ("my company's" if PORTAL_CLIENT else "this client's") + " data"):
             st.caption("Deletes every uploaded spreadsheet, brief and summary for this company. It can't be undone. "
-                       "Sign-in access stays until we remove it.")
+                       "Sign-in access stays until we remove it. " + PRIVACY_LINK)
             if st.checkbox("Yes, delete everything", key="del_confirm") and st.button("Delete now", key="del_go"):
                 store.delete_client_data(view_client.client_id)
                 st.session_state.pop("processed_upload", None)

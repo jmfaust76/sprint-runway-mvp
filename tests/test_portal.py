@@ -94,18 +94,60 @@ def test_delete_client_data_removes_everything(store):
     assert store.uploads("acme") == []
 
 
+# ---------------------------------------------------------------- self-serve trials
+def test_trial_is_private_to_one_email_and_reused(store):
+    t = pt.start_trial(store, "Jo@NewCo.com")
+    assert t.trial and t.emails == ["jo@newco.com"] and t.client_id.startswith("trial-")
+    assert pt.start_trial(store, "jo@newco.com").client_id == t.client_id       # same page next time
+    assert pt.client_for(store, "pat@newco.com") is None                        # colleagues don't share it
+    assert pt.start_trial(store, "vp@acme.com").client_id == "acme"             # existing clients stay put
+
+
+def test_trial_upload_cap_counts_only_good_uploads_and_survives_delete(store):
+    t = pt.start_trial(store, "jo@newco.com")
+    with pytest.raises(pt.PortalError):
+        pt.process_upload(store, t, "junk.xlsx", b"not a workbook", "jo@newco.com", CFG)
+    for _ in range(pt.TRIAL_MAX_UPLOADS):
+        pt.process_upload(store, t, "a.xlsx", sample_workbook(), "jo@newco.com", CFG, write_summary=False)
+    assert pt.trial_uploads_left(pt.client_for(store, "jo@newco.com")) == 0
+    store.delete_client_data(t.client_id)
+    with pytest.raises(pt.PortalError, match="free trial"):
+        pt.process_upload(store, pt.client_for(store, "jo@newco.com"), "a.xlsx", sample_workbook(),
+                          "jo@newco.com", CFG, write_summary=False)
+
+
+def test_convert_trial_keeps_uploads_and_lifts_the_cap(store):
+    t = pt.start_trial(store, "jo@newco.com")
+    pt.process_upload(store, t, "a.xlsx", sample_workbook(), "jo@newco.com", CFG, write_summary=False)
+    c = pt.convert_trial(store, t.client_id, "NewCo", ["pat@newco.com"])
+    assert (c.name, c.trial, c.emails) == ("NewCo", False, ["jo@newco.com", "pat@newco.com"])
+    assert pt.trial_uploads_left(c) is None and len(store.uploads(t.client_id)) == 1
+    with pytest.raises(pt.PortalError, match="already a client"):
+        pt.convert_trial(store, pt.start_trial(store, "x@y.com").client_id, "Acme Corp", [])
+
+
+def test_adding_a_client_whose_email_has_a_trial_points_to_convert(store):
+    pt.start_trial(store, "jo@newco.com")
+    with pytest.raises(pt.PortalError, match="Convert a trial"):
+        store.save_client(pt.Client("newco", "NewCo", ["jo@newco.com"]))
+
+
 # ---------------------------------------------------------------- the app, signed in (dev user)
-def _app(monkeypatch, tmp_path, email: str, admins: str = "") -> AppTest:
+def _app(monkeypatch, tmp_path, email: str, admins: str = "", trials: str = "1", page: str = "") -> AppTest:
     monkeypatch.setenv("SPRINTRUNWAY_DEMO", "1")
     monkeypatch.setenv("SPRINTRUNWAY_DEV_USER", email)
     monkeypatch.setenv("SPRINTRUNWAY_PORTAL_DIR", str(tmp_path / "portal"))
     monkeypatch.setenv("SPRINTRUNWAY_ADMINS", admins)
+    monkeypatch.setenv("SPRINTRUNWAY_TRIALS", trials)
+    monkeypatch.delenv("SPRINTRUNWAY_SUPPORT_EMAIL", raising=False)
     monkeypatch.delenv("SUPABASE_URL", raising=False)          # always the local test folder, never the live bucket
     monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     import ai_summary
     monkeypatch.setattr(ai_summary, "load_env", lambda: None)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     at = AppTest.from_file(APP, default_timeout=60)
+    if page:
+        at.query_params["page"] = page
     at.run()
     return at
 
@@ -129,8 +171,8 @@ def test_client_sees_welcome_then_their_own_dashboard(monkeypatch, tmp_path):
     assert not any(sb.key == "client" for sb in at.selectbox)
 
 
-def test_unknown_email_is_told_and_stopped(monkeypatch, tmp_path):
-    at = _app(monkeypatch, tmp_path, "stranger@nowhere.com")
+def test_unknown_email_is_told_and_stopped_when_trials_are_off(monkeypatch, tmp_path):
+    at = _app(monkeypatch, tmp_path, "stranger@nowhere.com", trials="0")
     assert not at.exception
     assert any("isn't set up" in m.value for m in at.markdown)
     assert "Decisions needed" not in _html(at)
@@ -148,3 +190,34 @@ def test_admin_can_add_a_client(monkeypatch, tmp_path):
     form_submit[0].click().run()
     assert not at.exception
     assert pt.client_for(pt.LocalStore(tmp_path / "portal"), "boss@initech.com").name == "Initech"
+
+
+def test_stranger_gets_their_own_trial_page(monkeypatch, tmp_path):
+    at = _app(monkeypatch, tmp_path, "jo@newco.com")
+    assert not at.exception
+    html = _html(at)
+    assert "Free trial" in html and "Get your brief" in html
+    assert any("3 of 3 uploads left" in c.value for c in at.caption)
+    t = pt.client_for(pt.LocalStore(tmp_path / "portal"), "jo@newco.com")
+    assert t is not None and t.trial
+
+
+def test_admin_sees_trials_and_can_convert(monkeypatch, tmp_path):
+    pt.start_trial(pt.LocalStore(tmp_path / "portal"), "jo@newco.com")
+    at = _app(monkeypatch, tmp_path, "me@sprintrunway.com", admins="me@sprintrunway.com")
+    assert "jo@newco.com (trial)" in at.selectbox(key="client").options
+    at.selectbox(key="client").set_value("Manage clients").run()
+    company = next(t for t in at.text_input if t.label == "Company name" and t.form_id == "convert_trial")
+    company.input("NewCo")
+    next(b for b in at.get("button") if getattr(b, "label", "") == "Make full client").click().run()
+    assert not at.exception
+    c = pt.client_for(pt.LocalStore(tmp_path / "portal"), "jo@newco.com")
+    assert (c.name, c.trial) == ("NewCo", False)
+
+
+def test_privacy_page_is_public_and_names_the_contact(monkeypatch, tmp_path):
+    at = _app(monkeypatch, tmp_path, "", admins="me@sprintrunway.com", page="privacy")
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "privacy policy" in text.lower() and "me@sprintrunway.com" in text
+    assert "Decisions needed" not in _html(at)
