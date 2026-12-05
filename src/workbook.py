@@ -61,7 +61,7 @@ HINTS = {
     "last_synced_utc": "When you pulled these numbers, e.g. 2026-11-21T15:00:00Z.",
 }
 INSTRUCTIONS = [
-    ("SprintRunway: input workbook", True),
+    ("Meskhenet AI: input workbook", True),
     ("", False),
     ("See the 'Example' tab for a filled-in workbook you can copy. It's locked so you can't type over it by accident.", False),
     ("", False),
@@ -74,10 +74,10 @@ INSTRUCTIONS = [
     ("6. Percentages: type plain numbers, e.g. 32 for 32%. Don't type the % sign.", False),
     ("7. Dates: YYYY-MM-DD, e.g. 2026-12-18.", False),
     ("8. Velocity means points COMMITTED at sprint start, not points completed.", False),
-    ("9. Optional: target_release_date (when the work is due) and deadline_type (Hard or Soft) let SprintRunway "
+    ("9. Optional: target_release_date (when the work is due) and deadline_type (Hard or Soft) let Meskhenet AI "
      "tell you whether each product will finish on time.", False),
     ("10. No real names needed: put a label like 'Contractor Dev 1' in the name column.", False),
-    ("11. Save the file and upload it on your SprintRunway page. Your brief appears in about a minute.", False),
+    ("11. Save the file and upload it on your Meskhenet AI page. Your brief appears in about a minute.", False),
     ("", False),
     ("Hover over a column header for a short hint. Blank or unreadable cells are listed in your brief, never guessed.", False),
 ]
@@ -231,7 +231,7 @@ def build(fill: dict[str, list[list]] | None = None, today: date | None = None) 
             cell = ws.cell(row=1, column=idx, value=column)
             cell.font, cell.fill = HEADER_FONT, HEADER_FILL
             if column in HINTS:
-                cell.comment = Comment(HINTS[column], "SprintRunway")
+                cell.comment = Comment(HINTS[column], "Meskhenet AI")
             dim = ws.column_dimensions[letter]
             dim.width = max(len(column) + 4, 14)
             if column in DATE_COLS:
@@ -245,7 +245,7 @@ def build(fill: dict[str, list[list]] | None = None, today: date | None = None) 
                 if isinstance(c.value, date):
                     c.number_format = "yyyy-mm-dd"
 
-    wb.properties.creator = "SprintRunway AI"
+    wb.properties.creator = "Meskhenet AI"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -260,4 +260,4 @@ def example_workbook(today: date | None = None) -> bytes:
     return build(example_tables(today), today)
 
 
-EXAMPLE_FILENAME = "sprintrunway_example.xlsx"
+EXAMPLE_FILENAME = "meskhenet_example.xlsx"

@@ -258,7 +258,7 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
                    cfg: fe.ForecastConfig, write_summary: bool = True, claude_client=None) -> Upload:
     """Raises PortalError (nothing saved) when the file can't be used."""
     if not filename.lower().endswith(".xlsx"):
-        raise PortalError("Please upload the SprintRunway template as an .xlsx file.")
+        raise PortalError("Please upload the Meskhenet AI template as an .xlsx file.")
     if len(data) > MAX_UPLOAD_BYTES:
         raise PortalError("That file is over 10 MB. The template should be much smaller; check it's the right file.")
     if not data:
@@ -279,7 +279,7 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
         if not up.is_example and trial_uploads_left(client) == 0:
             store.remove_upload(client.client_id, up)
             raise PortalError(f"Your free trial includes {TRIAL_MAX_UPLOADS} uploads, and you've used them all. "
-                              "Reply to us to keep going with a full SprintRunway page.")
+                              "Reply to us to keep going with a full Meskhenet AI page.")
 
     out = store.output_dir(client.client_id)
     result = fe.run_forecast(bundle, cfg, out)          # compares with the previous upload's snapshot

@@ -230,7 +230,7 @@ def test_new_trial_and_upload_send_owner_alerts(monkeypatch, tmp_path):
     sent = []
     monkeypatch.setattr(notify, "send", lambda subject, body, background=True: sent.append(subject) or True)
     at = _app(monkeypatch, tmp_path, "jo@newco.com")
-    assert not at.exception and sent == ["New SprintRunway trial: jo@newco.com"]
+    assert not at.exception and sent == ["New Meskhenet AI trial: jo@newco.com"]
     _app(monkeypatch, tmp_path, "jo@newco.com")                 # signing in again doesn't re-alert
     assert len(sent) == 1
 

@@ -1,4 +1,4 @@
-"""SprintRunway look and feel: the dashboard's CSS plus the small HTML pieces and the runway chart.
+"""Meskhenet AI look and feel (brand rules in mybrand.md): the dashboard's CSS plus the small HTML pieces and the runway chart.
 
 Presentation only. Every value shown comes from the forecast_engine results that app.py passes in;
 nothing here forecasts, and missing values are shown as missing, never filled in.
@@ -18,64 +18,110 @@ import plotly.graph_objects as go
 import forecast_engine as fe
 
 # --------------------------------------------------------------------------------------
-# Tokens
+# Tokens: Meskhenet AI brand (mybrand.md). Light is the default; use_theme() swaps in the dark set.
 # --------------------------------------------------------------------------------------
-INK, INK2 = "#1d1d1f", "#6e6e73"
-LINE, CARD_LINE, PAGE = "#e3e3e8", "#ebebf0", "#f5f5f7"
-ACCENT, ACCENT_TEXT, ACCENT_SOFT = "#0071e3", "#0066cc", "#eef5fd"
-BLUE, FTE, CONTRACTOR, COVERED_AFTER = "#2a78d6", "#1f5cb5", "#5fa2ec", "#a9cbf3"
-GRID, AXIS, BAND = "#dbe5f1", "#b7c9e2", "#fdf7e7"
-CRIT, WARN, WARN_LINE, GOOD, NODATA = "#d03b3b", "#fab219", "#dc9a00", "#0ca30c", "#6250d6"
-HEALTHY_LINES = ["#0ca30c", "#0b6b35", "#4cbb4c", "#094d26"]
-SOFT = {"Critical": "#fdeceb", "Warning": "#fff4d8", "Healthy": "#e7f5e7", "Insufficient Data": "#efedfb"}
-TIER_COLOR = {"Critical": CRIT, "Warning": WARN, "Healthy": GOOD, "Insufficient Data": NODATA}
+# Brand constants (same in both modes)
+CHAMPAGNE, BURNISHED, BRONZE = "#E6C67A", "#C89D46", "#8A6522"
+SAPPHIRE, LAPIS, CYAN = "#1D56E8", "#0E2E7A", "#38BDF8"
+CRIT, WARN, GOOD = "#EF4444", "#F59E0B", "#10B981"
 TIER_LABEL = {"Critical": "Critical", "Warning": "Warning", "Healthy": "Healthy", "Insufficient Data": "No data"}
 TIERS = ("Critical", "Warning", "Healthy", "Insufficient Data")
-FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Inter, Arial, sans-serif"
+FONT = "Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
+HEAD_FONT = "'Space Grotesk', Inter, -apple-system, sans-serif"
+MARK_FONT = "Cinzel, 'Times New Roman', serif"
 
-CSS = f"""
+PALETTES: dict[str, dict] = {
+    "light": dict(
+        MODE="light",
+        INK="#12151C", INK2="#5A6270", PAGE="#F7F6F2", SURFACE="#FFFFFF", LINE="#E5E2D9", CARD_LINE="#E5E2D9",
+        GOLD_LINE="rgba(138, 101, 34, 0.35)", GOLD_TEXT=BRONZE,
+        ACCENT=SAPPHIRE, ACCENT_TEXT=SAPPHIRE, ACCENT_SOFT="#EDF2FD",
+        BLUE=SAPPHIRE, FTE=LAPIS, CONTRACTOR=BURNISHED, COVERED_AFTER="#A9BEF5",
+        GRID="#ECE9E1", AXIS="#CFCABD", BAND="#FBF3E0", PERIOD_LINE=SAPPHIRE,
+        WARN_LINE="#C27C04", NODATA="#7C6FE0", CRIT_TEXT="#DC2626",
+        HEALTHY_LINES=["#059669", "#065F46", "#3F9E2E", "#0B7A55"],   # deeper greens: 3:1 or better on white
+        SOFT={"Critical": "#FDECEC", "Warning": "#FEF3DC", "Healthy": "#E3F6EF", "Insufficient Data": "#EFEDFB"},
+        SHADOW="0 1px 2px rgba(18, 21, 28, 0.04), 0 8px 24px rgba(18, 21, 28, 0.05)",
+        GLASS="none", LABEL_BG="rgba(255, 255, 255, 0.85)",
+    ),
+    "dark": dict(
+        MODE="dark",
+        INK="#F5F3EE", INK2="#9CA3AF", PAGE="#0E1014", SURFACE="#161920", LINE="rgba(200, 157, 70, 0.22)",
+        CARD_LINE="rgba(200, 157, 70, 0.22)", GOLD_LINE="rgba(200, 157, 70, 0.30)", GOLD_TEXT=CHAMPAGNE,
+        ACCENT="#3B6EF0", ACCENT_TEXT="#8AAEFF", ACCENT_SOFT="rgba(29, 86, 232, 0.16)",
+        BLUE="#3B6EF0", FTE="#3B6EF0", CONTRACTOR=BURNISHED, COVERED_AFTER="#2A3F7A",
+        GRID="#262A33", AXIS="#3A3F4A", BAND="rgba(200, 157, 70, 0.10)", PERIOD_LINE="#8AAEFF",
+        WARN_LINE=WARN, NODATA="#9D93F0", CRIT_TEXT=CRIT,
+        HEALTHY_LINES=["#10B981", "#34D399", "#6EE7B7", "#059669"],
+        SOFT={"Critical": "rgba(239, 68, 68, 0.16)", "Warning": "rgba(245, 158, 11, 0.16)",
+              "Healthy": "rgba(16, 185, 129, 0.16)", "Insufficient Data": "rgba(157, 147, 240, 0.18)"},
+        SHADOW="0 1px 2px rgba(0, 0, 0, 0.30)",
+        GLASS="linear-gradient(180deg, rgba(29, 86, 232, 0.07), rgba(29, 86, 232, 0) 120px)",
+        LABEL_BG="rgba(22, 25, 32, 0.85)",
+    ),
+}
+THEME_MODES = tuple(PALETTES)
+
+
+def use_theme(mode: str | None) -> str:
+    """Point every color token at the light (default) or dark palette. Returns the mode used."""
+    mode = mode if mode in PALETTES else "light"
+    globals().update(PALETTES[mode])
+    globals()["TIER_COLOR"] = {"Critical": CRIT, "Warning": WARN, "Healthy": GOOD, "Insufficient Data": PALETTES[mode]["NODATA"]}
+    return mode
+
+
+use_theme("light")
+
+
+def css() -> str:
+    """The dashboard's CSS for the current theme (call use_theme first)."""
+    return f"""
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600&display=swap');
 /* ---------- app chrome ---------- */
 header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"], footer {{ display: none !important; }}
 [data-testid="stMainBlockContainer"] {{ max-width: 1440px; padding: 0 28px 48px; }}
 .stApp {{ -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }}
+.st-key-sr-theme-js {{ display: none; }}
 
 .st-key-sr-topbar {{
   padding: 10px 0; margin-bottom: 4px;
-  background: #fff; box-shadow: 0 0 0 100vmax #fff, 0 1px 0 100vmax {LINE}; clip-path: inset(0 -100vmax -1px);
+  background: {PAGE}; box-shadow: 0 0 0 100vmax {PAGE}, 0 1px 0 100vmax {GOLD_LINE}; clip-path: inset(0 -100vmax -1px);
 }}
 .st-key-sr-topbar .st-key-scenario {{ margin-left: auto; }}
-.sr-brand {{ display: flex; align-items: center; gap: 12px; white-space: nowrap; }}
-.sr-logo {{ display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; background: {INK}; }}
-.sr-wordmark {{ font-size: 17px; font-weight: 600; letter-spacing: -0.015em; color: {INK}; }}
+.sr-brand {{ display: flex; align-items: center; gap: 10px; white-space: nowrap; }}
+.sr-logo {{ display: block; height: 34px; width: auto; }}
+.sr-wordmark {{ font-family: {MARK_FONT}; font-size: 19px; font-weight: 600; letter-spacing: 0.04em; color: {INK}; }}
+.sr-wordmark b {{ font-weight: 600; color: {GOLD_TEXT}; }}
 .sr-strip {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-size: 13px; color: {INK2}; }}
 .sr-strip span {{ display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }}
-.sr-strip .sr-pill {{ padding: 5px 10px; border-radius: 8px; background: #fff; border: 1px solid {LINE}; color: {INK}; font-weight: 500; }}
+.sr-strip .sr-pill {{ padding: 5px 10px; border-radius: 6px; background: {SURFACE}; border: 1px solid {LINE}; color: {INK}; font-weight: 500; }}
 
 .st-key-sr-strip {{ padding: 10px 0 2px; }}
-[data-testid="stExpander"] details {{ background: #fff; border: 1px solid {LINE}; border-radius: 14px; }}
+[data-testid="stExpander"] details {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 8px; }}
 div[class*="st-key-sr-panel"] [data-testid="stMarkdownContainer"] li {{ margin-bottom: 2px; }}
 
-/* tabs: ink underline, Apple weights */
+/* tabs: gold underline */
 [data-testid="stTab"] p {{ font-size: 15px; font-weight: 500; color: {INK2}; }}
 [data-testid="stTab"][aria-selected="true"] p {{ color: {INK}; font-weight: 600; }}
-[role="tablist"] .react-aria-SelectionIndicator {{ background-color: {INK} !important; }}
+[role="tablist"] .react-aria-SelectionIndicator {{ background-color: {GOLD_TEXT} !important; }}
 
 /* ---------- panels ---------- */
 div[class*="st-key-sr-panel"] {{
-  background: #fff; border: 1px solid {LINE}; border-radius: 18px; padding: 24px; box-sizing: border-box;
+  background: {GLASS}, {SURFACE}; border: 1px solid {LINE}; border-radius: 8px; padding: 24px; box-sizing: border-box;
 }}
 .st-key-sr-panel-summary [data-testid="stMarkdownContainer"] p,
 .st-key-sr-panel-summary [data-testid="stMarkdownContainer"] li {{ font-size: 16px; line-height: 1.5; max-width: 80ch; }}
 .sr-head {{ display: flex; justify-content: space-between; align-items: center; gap: 6px 12px; flex-wrap: wrap; }}
-.sr-h2 {{ margin: 0; font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -0.012em; color: {INK}; }}
+.sr-h2 {{ margin: 0; font-family: {HEAD_FONT}; font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; color: {INK}; }}
 .sr-muted {{ font-size: 13px; color: {INK2}; }}
 .sr-cap {{ font-size: 12px; line-height: 1.35; color: {INK2}; }}
 
 /* verdict + headline numbers */
-.sr-verdict {{ margin: 14px 0 0; font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.024em; max-width: 22em; text-wrap: balance; color: {INK}; }}
+.sr-verdict {{ margin: 14px 0 0; font-family: {HEAD_FONT}; font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.02em; max-width: 22em; text-wrap: balance; color: {INK}; }}
 .sr-support {{ margin: 8px 0 0; font-size: 16px; line-height: 1.45; color: {INK2}; max-width: 62ch; }}
-.sr-kpis {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 20px; border-top: 1px solid {LINE}; }}
+.sr-kpis {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 20px; border-top: 1px solid {GOLD_LINE}; }}
 .sr-kpi {{ min-width: 0; padding: 18px 22px 18px 0; display: flex; flex-direction: column; gap: 8px; }}
 .sr-kpi:nth-child(2n) {{ padding-left: 22px; border-left: 1px solid {LINE}; }}
 .sr-kpi:nth-child(n+3) {{ border-top: 1px solid {LINE}; }}
@@ -93,7 +139,7 @@ div[class*="st-key-sr-panel"] {{
 .sr-tl-body {{ display: flex; flex-direction: column; min-width: 0; padding-bottom: 14px; font-size: 14px; line-height: 1.4; color: {INK}; }}
 .sr-tl li:last-child .sr-tl-body {{ padding-bottom: 0; }}
 .sr-tl-tag {{ font-size: 13px; font-weight: 600; color: {ACCENT_TEXT}; }}
-.sr-tl-tag.sr-overdue {{ color: {CRIT}; }}
+.sr-tl-tag.sr-overdue {{ color: {CRIT_TEXT}; }}
 
 /* products */
 .sr-status {{ display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); min-width: 0; }}
@@ -107,32 +153,31 @@ div[class*="st-key-sr-panel"] {{
 .sr-sw {{ width: 14px; height: 6px; border-radius: 3px; }}
 .sr-cards {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }}
 .sr-card {{
-  background: #fff; border: 1px solid {CARD_LINE}; border-radius: 16px; padding: 20px; min-width: 0;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.05);
-  display: flex; flex-direction: column; gap: 16px;
+  background: {GLASS}, {SURFACE}; border: 1px solid {CARD_LINE}; border-radius: 8px; padding: 20px; min-width: 0;
+  box-shadow: {SHADOW}; display: flex; flex-direction: column; gap: 16px;
 }}
 .sr-card-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }}
-.sr-card h3 {{ margin: 0; padding: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: {INK}; }}
+.sr-card h3 {{ margin: 0; padding: 0; font-family: {HEAD_FONT}; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: {INK}; }}
 .sr-big {{ margin-top: 2px; font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -0.022em; color: {INK}; }}
 .sr-facts {{ margin: 0; padding: 0 !important; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }}
 .sr-facts dt {{ font-size: 12px; color: {INK2}; }}
 .sr-facts dd {{ margin: 1px 0 0; font-size: 14px; font-weight: 600; color: {INK}; }}
-.sr-chip {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 7px; border-radius: 999px; font-size: 13px; font-weight: 600; color: {INK}; white-space: nowrap; }}
+.sr-chip {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 7px; border-radius: 6px; font-size: 13px; font-weight: 600; color: {INK}; white-space: nowrap; }}
 .sr-meter-bar {{ display: flex; gap: 2px; height: 10px; }}
 .sr-meter-bar > span {{ min-width: 6px; height: 100%; border-radius: 5px; }}
 .sr-meter-axis {{ position: relative; height: 16px; font-size: 12px; line-height: 16px; color: {INK2}; }}
 .sr-meter-axis span {{ position: absolute; white-space: nowrap; }}
-.sr-note {{ margin-top: auto; display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px; font-size: 14px; line-height: 1.45; color: {INK}; }}
+.sr-note {{ margin-top: auto; display: flex; gap: 10px; padding: 12px 14px; border-radius: 6px; font-size: 14px; line-height: 1.45; color: {INK}; }}
 .sr-note i {{ flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; }}
-.sr-empty {{ padding: 24px; border-radius: 14px; background: {PAGE}; color: {INK2}; font-size: 14px; }}
+.sr-empty {{ padding: 24px; border-radius: 8px; background: {PAGE}; color: {INK2}; font-size: 14px; }}
 
 /* weekly burn */
 .sr-burn {{ display: flex; flex-direction: column; gap: 16px; margin-top: 16px; }}
 .sr-burn-row {{ display: grid; grid-template-columns: 64px minmax(0, 1fr) 100px; align-items: center; gap: 12px; }}
 .sr-burn-bar {{ display: flex; gap: 2px; height: 14px; }}
-.sr-burn-bar > span {{ height: 100%; border-radius: 7px; }}
+.sr-burn-bar > span {{ height: 100%; border-radius: 4px; }}
 .sr-burn-val {{ display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }}
-.sr-takeaway {{ margin: 18px 0 0; padding-top: 14px; border-top: 1px solid {LINE}; display: flex; gap: 8px; font-size: 14px; line-height: 1.45; color: {INK}; }}
+.sr-takeaway {{ margin: 18px 0 0; padding-top: 14px; border-top: 1px solid {GOLD_LINE}; display: flex; gap: 8px; font-size: 14px; line-height: 1.45; color: {INK}; }}
 
 /* chart legend */
 .sr-chart-legend {{ display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: {INK2}; }}
@@ -140,14 +185,14 @@ div[class*="st-key-sr-panel"] {{
 .sr-box {{ display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 4px; }}
 
 /* leadership view */
-.sr-lead-head {{ margin: 6px 0 0; font-size: 34px; line-height: 1.12; font-weight: 600; letter-spacing: -0.026em; color: {INK}; max-width: 24em; text-wrap: balance; }}
+.sr-lead-head {{ margin: 6px 0 0; font-family: {HEAD_FONT}; font-size: 34px; line-height: 1.12; font-weight: 600; letter-spacing: -0.022em; color: {INK}; max-width: 24em; text-wrap: balance; }}
 .sr-lead-nums {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }}
-.sr-lead-num {{ padding: 16px 18px; border-radius: 14px; background: {PAGE}; display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
+.sr-lead-num {{ padding: 16px 18px; border-radius: 8px; background: {PAGE}; border: 1px solid {LINE}; display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
 .sr-lead-num b {{ font-size: 28px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; color: {INK}; }}
 .sr-decisions {{ margin: 14px 0 0; padding: 0 !important; list-style: none; display: flex; flex-direction: column; gap: 10px; }}
-.sr-decisions li {{ margin: 0 !important; display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px 16px; border-radius: 12px; background: {ACCENT_SOFT}; }}
+.sr-decisions li {{ margin: 0 !important; display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px 16px; border-radius: 8px; background: {ACCENT_SOFT}; }}
 .sr-decisions .sr-when {{ font-size: 15px; font-weight: 600; color: {ACCENT_TEXT}; }}
-.sr-decisions .sr-when.sr-late {{ color: {CRIT}; }}
+.sr-decisions .sr-when.sr-late {{ color: {CRIT_TEXT}; }}
 .sr-decisions .sr-what {{ font-size: 16px; line-height: 1.45; color: {INK}; }}
 .sr-rows {{ margin-top: 12px; display: flex; flex-direction: column; }}
 .sr-row {{ display: grid; grid-template-columns: 130px minmax(0, 1.1fr) minmax(0, 2fr); gap: 16px; align-items: center; padding: 16px 0; border-top: 1px solid {LINE}; }}
@@ -160,9 +205,13 @@ div[class*="st-key-sr-panel"] {{
   [data-testid="stMainBlockContainer"] {{ padding: 0 16px 32px; }}
   .st-key-sr-topbar .st-key-client {{ order: 3; flex: 1 0 100%; width: 100% !important; max-width: none !important; }}
   .st-key-sr-topbar .st-key-write_reports {{ display: none; }}
+  .st-key-sr-topbar {{ position: relative; }}
+  .st-key-sr-topbar .st-key-theme_switch {{ position: absolute; top: 12px; right: 0; width: auto !important; }}
+  .sr-logo {{ height: 28px; }}
+  .sr-wordmark {{ font-size: 16px; }}
   .sr-strip {{ gap: 4px 14px; font-size: 12px; }}
   .sr-strip .sr-pill {{ padding: 4px 8px; }}
-  div[class*="st-key-sr-panel"] {{ padding: 16px; border-radius: 16px; }}
+  div[class*="st-key-sr-panel"] {{ padding: 16px; }}
   .sr-verdict {{ font-size: 24px; }}
   .sr-support {{ font-size: 15px; }}
   .sr-kpi {{ padding: 14px 14px 14px 0; }}
@@ -256,7 +305,7 @@ def icon(tier: str, s: int = 14) -> str:
                 f'<circle cx="8" cy="12" r="1.1" fill="#fff"/>')
     elif tier == "Warning":
         body = (f'<path d="M8 1.2 L15.2 14.4 H0.8 Z" fill="{WARN}" stroke="{WARN}" stroke-width="1.2" stroke-linejoin="round"/>'
-                f'<rect x="7.2" y="5.6" width="1.6" height="4.6" rx="0.8" fill="{INK}"/><circle cx="8" cy="12.2" r="0.9" fill="{INK}"/>')
+                f'<rect x="7.2" y="5.6" width="1.6" height="4.6" rx="0.8" fill="#12151C"/><circle cx="8" cy="12.2" r="0.9" fill="#12151C"/>')
     elif tier == "Healthy":
         body = (f'<circle cx="8" cy="8" r="8" fill="{GOOD}"/><path d="M4.6 8.3 L7 10.6 L11.4 5.9" stroke="#fff" '
                 f'stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
@@ -270,8 +319,8 @@ def chip(tier: str) -> str:
     return f'<span class="sr-chip" style="background: {SOFT.get(tier, PAGE)}">{icon(tier, 13)}{TIER_LABEL.get(tier, tier)}</span>'
 
 
-def svg_icon(kind: str, s: int = 15, color: str = INK2) -> str:
-    c = color
+def svg_icon(kind: str, s: int = 15, color: str | None = None) -> str:
+    c = color or INK2
     paths = {
         "calendar": f'<rect x="2" y="3.5" width="12" height="10.5" rx="2" stroke="{c}" stroke-width="1.4" fill="none"/>'
                     f'<path d="M2 7 H14 M5.5 2 V5 M10.5 2 V5" stroke="{c}" stroke-width="1.4" stroke-linecap="round"/>',
@@ -301,15 +350,21 @@ def panel_head(title: str, right: str = "") -> str:
 # --------------------------------------------------------------------------------------
 # Chrome
 # --------------------------------------------------------------------------------------
-LOGO = ('<span class="sr-logo" aria-hidden="true">'
-        + svg_img('<path d="M3 4.5 L9 10 L12 8 L15 12.5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" '
-                  'stroke-linejoin="round"/><path d="M2.5 15 H15.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round" '
-                  'opacity="0.55"/>', 18, 18, "0 0 18 18")
-        + '</span>')
+ASSETS = fe.PROJECT_ROOT / "assets"
+_MARKS: dict[str, str] = {}
+
+
+def logo_mark() -> str:
+    """The Meskhenet mark for the current theme, as an inline image (its background matches the page)."""
+    if MODE not in _MARKS:
+        path = ASSETS / f"meskhenet-mark-{MODE}.png"
+        _MARKS[MODE] = base64.b64encode(path.read_bytes()).decode() if path.exists() else ""
+    data = _MARKS[MODE]
+    return f'<img class="sr-logo" src="data:image/png;base64,{data}" alt="" aria-hidden="true">' if data else ""
 
 
 def brand() -> str:
-    return f'<div class="sr-brand">{LOGO}<span class="sr-wordmark">SprintRunway</span></div>'
+    return f'<div class="sr-brand">{logo_mark()}<span class="sr-wordmark">Meskhenet <b>AI</b></span></div>'
 
 
 def period_ends(P: pd.DataFrame) -> list[date]:
@@ -564,7 +619,7 @@ def product_card(p, as_of: date, buffer_weeks: float) -> str:
             txt += f" Contingency if work slips: {money(-slip_gap)}."
         when = f"Decide by {md(d)}" if d >= as_of else f"Decision overdue since {md(d)}"
         note = (f'<div class="sr-note" style="background: {ACCENT_SOFT}"><i style="background: {ACCENT}"></i><span>'
-                f'<strong style="color: {ACCENT_TEXT if d >= as_of else CRIT}">{when}.</strong> {txt}</span></div>')
+                f'<strong style="color: {ACCENT_TEXT if d >= as_of else CRIT_TEXT}">{when}.</strong> {txt}</span></div>')
     elif tier == "Healthy" and gap is not None and gap > 0:
         note = (f'<div class="sr-note" style="background: {SOFT["Healthy"]}"><i style="background: {GOOD}"></i><span>'
                 f'<strong>Surplus.</strong> Confirm carry-over rules, or move it to an at-risk product.</span></div>')
@@ -659,9 +714,9 @@ def runway_figure(traj: pd.DataFrame, P: pd.DataFrame, colors: dict[str, str], a
     pes = period_ends(P)
     for pe in pes:
         fig.add_vrect(x0=pe, x1=min(pe + timedelta(weeks=buffer_weeks), chart_end), fillcolor=BAND, line_width=0, layer="below")
-        fig.add_vline(x=pe, line_width=1.25, line_dash="dot", line_color=INK)
+        fig.add_vline(x=pe, line_width=1.25, line_dash="dot", line_color=PERIOD_LINE)
         fig.add_annotation(x=pe, y=1, yref="paper", text=f"<b>{md(pe)}</b>", showarrow=False, yanchor="bottom",
-                           font=dict(size=11, color=INK))
+                           font=dict(size=11, color=PERIOD_LINE))
     if len(pes) == 1 and buffer_weeks:
         # Inside the shaded band, so it never collides with the period-end label on narrow screens.
         fig.add_annotation(x=pes[0], y=1, yref="paper", text=f"{buffer_weeks:g}-week buffer", showarrow=False,
@@ -702,11 +757,11 @@ def runway_figure(traj: pd.DataFrame, P: pd.DataFrame, colors: dict[str, str], a
                                  line=dict(color=colors[p.product_id], width=2.5 if risky else 2),
                                  hovertemplate=f"<b>{short(p.product_id)}</b>  %{{y:$,.0f}}<extra></extra>"))
         fig.add_annotation(x=xs[0], y=ys[0], text=f"<b>{short(p.product_id)}</b>", showarrow=False, xanchor="left",
-                           yanchor="bottom", xshift=4, font=dict(size=12, color=INK), bgcolor="rgba(255,255,255,0.85)")
+                           yanchor="bottom", xshift=4, font=dict(size=12, color=INK), bgcolor=LABEL_BG)
         dep = as_date(p.base_depletion_date)
         if risky and dep is not None and dep <= chart_end:
             fig.add_trace(go.Scatter(x=[dep], y=[0], mode="markers", showlegend=False, hoverinfo="skip",
-                                     marker=dict(size=10, color=colors[p.product_id], line=dict(width=2, color="#fff"))))
+                                     marker=dict(size=10, color=colors[p.product_id], line=dict(width=2, color=SURFACE))))
     step = _nice_step(ymax)
     top = max(ymax * 1.06, step)
     ticks = [i * step for i in range(int(top // step) + 1)]
@@ -715,7 +770,7 @@ def runway_figure(traj: pd.DataFrame, P: pd.DataFrame, colors: dict[str, str], a
         height=height, margin=dict(l=8, r=8, t=28, b=8), showlegend=False, hovermode="x unified",
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family=FONT, size=12, color=INK2),
-        hoverlabel=dict(bgcolor="#fff", bordercolor=LINE, font=dict(family=FONT, size=13, color=INK)),
+        hoverlabel=dict(bgcolor=SURFACE, bordercolor=LINE, font=dict(family=FONT, size=13, color=INK)),
         xaxis=dict(range=[as_of, chart_end], hoverformat="%b %-d, %Y", tickformat="%b %-d", showgrid=False, automargin=True,
                    showline=True, linecolor=AXIS, ticks="", showspikes=True, spikemode="across", spikecolor=INK2,
                    spikethickness=1, spikedash="dot"),
@@ -887,11 +942,11 @@ PRIVACY_EFFECTIVE = "December 3, 2026"
 
 def privacy_policy(contact: str) -> str:
     """Plain-language policy that describes what the app actually does. `contact` is Markdown."""
-    return f"""# SprintRunway privacy policy
+    return f"""# Meskhenet AI privacy policy
 
 *Effective {PRIVACY_EFFECTIVE}*
 
-SprintRunway turns a team's budget, staffing and sprint numbers into a runway forecast and a short brief
+Meskhenet AI turns a team's budget, staffing and sprint numbers into a runway forecast and a short brief
 for leadership. This page explains what we collect, why, and how to have it deleted.
 
 ### What we collect

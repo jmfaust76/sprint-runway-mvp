@@ -1,4 +1,5 @@
-# SprintRunway look: Apple-style light theme. Layout and component styling live in src/ui.py.
+# Meskhenet AI look (brand rules in mybrand.md). Layout and component styling live in src/ui.py.
+# Both themes are defined; the app opens in light mode and its header switch moves to dark (app.py).
 
 [client]
 toolbarMode = "minimal"
@@ -8,22 +9,32 @@ toolbarMode = "minimal"
 maxUploadSize = 10
 
 [theme]
-base = "light"
-# SF Pro on Mac, iPhone and iPad (Apple's system font); Inter, the closest open match, everywhere else.
-font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap, sans-serif"
-headingFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Inter, sans-serif"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
+headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&display=swap, Inter, sans-serif"
 baseFontSize = 15
-primaryColor = "#0071e3"
-backgroundColor = "#f5f5f7"
-secondaryBackgroundColor = "#f2f2f5"
-textColor = "#1d1d1f"
-linkColor = "#0066cc"
-borderColor = "#e3e3e8"
 showWidgetBorder = true
-baseRadius = "10px"
-buttonRadius = "full"
-greenColor = "#0ca30c"
-redColor = "#d03b3b"
-orangeColor = "#dc9a00"
-blueColor = "#2a78d6"
-chartCategoricalColors = ["#d03b3b", "#dc9a00", "#0ca30c", "#0b6b35", "#2a78d6", "#5fa2ec"]
+baseRadius = "8px"
+buttonRadius = "6px"
+greenColor = "#10B981"
+redColor = "#EF4444"
+orangeColor = "#F59E0B"
+blueColor = "#1D56E8"
+yellowColor = "#C89D46"
+
+[theme.light]
+primaryColor = "#8A6522"
+backgroundColor = "#F7F6F2"
+secondaryBackgroundColor = "#EFECE4"
+textColor = "#12151C"
+linkColor = "#1D56E8"
+borderColor = "#E5E2D9"
+chartCategoricalColors = ["#EF4444", "#C27C04", "#059669", "#065F46", "#1D56E8", "#8A6522"]
+
+[theme.dark]
+primaryColor = "#C89D46"
+backgroundColor = "#0E1014"
+secondaryBackgroundColor = "#161920"
+textColor = "#F5F3EE"
+linkColor = "#8AAEFF"
+borderColor = "#3A3426"
+chartCategoricalColors = ["#EF4444", "#F59E0B", "#10B981", "#34D399", "#3B6EF0", "#C89D46"]

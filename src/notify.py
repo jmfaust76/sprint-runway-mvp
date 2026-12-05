@@ -1,4 +1,4 @@
-"""Email alerts to the SprintRunway owner: a new trial started, or someone uploaded a spreadsheet.
+"""Email alerts to the Meskhenet AI owner: a new trial started, or someone uploaded a spreadsheet.
 
 Sent through Gmail (or any SMTP server) with an app password, from the owner's account to the owner.
 Configured by environment variables / Streamlit secrets; with no password set, alerts are simply off.
@@ -51,7 +51,7 @@ def _send(cfg: dict, subject: str, body: str) -> None:
             s.login(cfg["user"], cfg["password"])
             s.send_message(msg)
     except (OSError, smtplib.SMTPException) as exc:     # never surface to the visitor
-        print(f"[sprintrunway] alert email failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"[meskhenet] alert email failed: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def send(subject: str, body: str, background: bool = True) -> bool:
@@ -59,7 +59,7 @@ def send(subject: str, body: str, background: bool = True) -> bool:
     cfg = _settings()
     if cfg is None:
         return False
-    body += f"\n\nOpen SprintRunway (Manage clients): {os.environ.get('SPRINTRUNWAY_PUBLIC_URL', DEFAULT_URL)}\n"
+    body += f"\n\nOpen Meskhenet AI (Manage clients): {os.environ.get('SPRINTRUNWAY_PUBLIC_URL', DEFAULT_URL)}\n"
     if background:
         threading.Thread(target=_send, args=(cfg, subject, body), daemon=True).start()
     else:
@@ -69,7 +69,7 @@ def send(subject: str, body: str, background: bool = True) -> bool:
 
 # -- the alerts themselves (wording lives here so it's easy to change)
 def trial_started(email: str) -> bool:
-    return send(f"New SprintRunway trial: {email}",
+    return send(f"New Meskhenet AI trial: {email}",
                 f"{email} just signed in and started a free trial "
                 f"({pt.TRIAL_MAX_UPLOADS} uploads). Nothing uploaded yet.")
 
@@ -83,11 +83,11 @@ def upload_done(client: pt.Client, up: pt.Upload) -> bool:
              f"Claude summary: {up.summary_status or 'n/a'}."]
     if left is not None:
         lines.append(f"Trial uploads left: {left} of {pt.TRIAL_MAX_UPLOADS}.")
-    return send(f"SprintRunway upload: {who}{tag} ({up.at_risk} of {up.products} at risk)", "\n".join(lines))
+    return send(f"Meskhenet AI upload: {who}{tag} ({up.at_risk} of {up.products} at risk)", "\n".join(lines))
 
 
 def upload_failed(client: pt.Client, uploaded_by: str, filename: str, reason: str) -> bool:
     who = f"{client.name} (trial)" if client.trial else client.name
-    return send(f"SprintRunway upload failed: {who}",
+    return send(f"Meskhenet AI upload failed: {who}",
                 f"{uploaded_by} tried to upload {filename} for {who}, but it couldn't be used:\n\n{reason}\n\n"
                 "Worth a quick reply offering help with the template.")

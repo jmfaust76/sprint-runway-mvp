@@ -1,4 +1,4 @@
-"""Claude-written executive summary for the SprintRunway brief.
+"""Claude-written executive summary for the Meskhenet AI brief.
 
 What leaves the machine: only computed forecast results — product IDs and names, dollar amounts, dates,
 percentages, risk tiers and contractor member IDs. Never personal names, hourly rates or raw roster rows.

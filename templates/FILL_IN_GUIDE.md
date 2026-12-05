@@ -1,6 +1,6 @@
-# SprintRunway: Fill-In Guide
+# Meskhenet AI: Fill-In Guide
 
-Fill in **three small tables**: budgets, team allocations and delivery metrics. Upload the file on your SprintRunway page, and **within about a minute** you get:
+Fill in **three small tables**: budgets, team allocations and delivery metrics. Upload the file on your Meskhenet AI page, and **within about a minute** you get:
 - a leadership view: which products may run out of money, which will miss their due date, and the decisions needed, with dates;
 - a runway & risk brief you can download;
 - a forecast table (CSV); and
@@ -9,7 +9,7 @@ Fill in **three small tables**: budgets, team allocations and delivery metrics. 
 You don't need timesheets, Jira access or real names. Expect about an hour the first time. Most of it is pulling four numbers per team from your sprint reports.
 
 **Start here:**
-1. On your SprintRunway page, click **Blank template** (under Upload spreadsheet).
+1. On your Meskhenet AI page, click **Blank template** (under Upload spreadsheet).
 2. Open the **Example** tab to see a filled-in workbook. It's locked, so you can read and copy it but not type over it.
 3. Want to see the result first? Click **Filled-in example** and upload it as-is. On a free trial, uploading the example doesn't use up one of your uploads.
 
@@ -28,7 +28,7 @@ You don't need timesheets, Jira access or real names. Expect about an hour the f
 | `remaining_budget` | What's left **on your as-of date** |
 | `remaining_backlog_points` | Points still to deliver, in the same point scale the team uses for velocity |
 | `target_release_note` | *Optional.* The release this budget must land, e.g. `Q4 Enrollment Release` |
-| `target_release_date` | *Optional.* When the work is **due**, e.g. `2027-02-15`. With it, SprintRunway tells you whether each product finishes on time. |
+| `target_release_date` | *Optional.* When the work is **due**, e.g. `2027-02-15`. With it, Meskhenet AI tells you whether each product finishes on time. |
 | `deadline_type` | *Optional.* `Hard` for a contract, regulatory or customer commitment. `Soft` for an internal target that could move. |
 
 ## 2. `roster_allocations`: one row per person, per product
@@ -67,7 +67,7 @@ Use the **same last 3–6 completed sprints** for every number in a row.
 
 ## How the due date is used
 
-For each product, SprintRunway estimates when the remaining backlog will be done at today's pace (velocity after carryover and rework), and again if work slips:
+For each product, Meskhenet AI estimates when the remaining backlog will be done at today's pace (velocity after carryover and rework), and again if work slips:
 - 🟢 **On track**: finishes by the due date, even if work slips.
 - 🟠 **At risk**: on time at today's pace, late if work slips.
 - 🔴 **Late**: late even at today's pace. The brief says by how many weeks and roughly how many points to cut to make the date.
@@ -99,7 +99,7 @@ Every issue is listed in the brief, so you can fix the file and upload it again.
 
 - **Excel:** save it as `.xlsx` and upload it.
 - **Google Sheets:** upload the `.xlsx` to Google Drive and open it in Sheets. When you're done, choose **File → Download → Microsoft Excel (.xlsx)**, then upload that file. The website takes `.xlsx` only.
-- **Running SprintRunway on your own computer?** The three CSV files in this folder (`budgets.csv`, `roster_allocations.csv`, `delivery_metrics.csv`) work too, with the same columns.
+- **Running Meskhenet AI on your own computer?** The three CSV files in this folder (`budgets.csv`, `roster_allocations.csv`, `delivery_metrics.csv`) work too, with the same columns.
 
 ## Privacy, in short
 
@@ -107,4 +107,4 @@ Every issue is listed in the brief, so you can fix the file and upload it again.
 |---|---|
 | Budgets, allocation %, hourly rates (role-band averages OK), contract end dates, due dates, four sprint metrics per team | Real names, individual salaries, timesheets, access to Jira or Azure DevOps |
 
-Reports identify people **only by `member_id`**. See the privacy policy on the SprintRunway site for the full details.
+Reports identify people **only by `member_id`**. See the privacy policy on the Meskhenet AI site for the full details.

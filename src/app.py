@@ -1,4 +1,4 @@
-"""SprintRunway AI — Streamlit dashboard.
+"""Meskhenet AI — Streamlit dashboard.
 
 Run:  streamlit run src/app.py
 
@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 # Streamlit Cloud can keep an old copy of a helper module after a deploy (the app then fails on a name
 # the new code added). Reload, in dependency order, any helper loaded by an older run or whose file has
@@ -42,8 +43,41 @@ import workbook
 for _name in _HELPERS:
     sys.modules[_name]._sr_mtime = (_HERE / f"{_name}.py").stat().st_mtime
 
-st.set_page_config(page_title="SprintRunway", page_icon="📉", layout="wide", initial_sidebar_state="collapsed")
-st.html(ui.CSS)
+_ICON = ui.ASSETS / "meskhenet-icon.png"
+st.set_page_config(page_title="Meskhenet AI", page_icon=str(_ICON) if _ICON.exists() else "📉", layout="wide",
+                   initial_sidebar_state="collapsed")
+
+# Light / dark. Streamlit would follow the viewer's system setting; the brand opens in light mode, and the
+# header switch picks dark. The choice lives in this browser's localStorage ("meskhenet-theme"); the script
+# writes it into Streamlit's own theme setting and reloads the page only when the two differ.
+THEME = ui.use_theme(st.context.theme.type)
+_want = st.session_state.pop("_theme_want", None)
+with st.container(key="sr-theme-js"):
+    components.html(f"""<script>
+(() => {{
+  const win = window.parent, ls = win.localStorage, mine = "meskhenet-theme";
+  const key = "stActiveTheme-" + win.location.pathname + "-v2";
+  const want = {('"' + _want + '"') if _want in ("Light", "Dark") else "null"};
+  if (want) ls.setItem(mine, want);
+  const pick = ls.getItem(mine) || "Light";
+  const stored = JSON.parse(ls.getItem(key) || "null");
+  const system = win.matchMedia("(prefers-color-scheme: dark)").matches ? "Dark" : "Light";
+  const showing = stored === "Light" || stored === "Dark" ? stored : system;
+  if (stored === pick) return;
+  ls.setItem(key, JSON.stringify(pick));
+  if (showing !== pick) win.location.reload();
+}})();
+</script>""", height=0)
+st.html(ui.css())
+
+
+def theme_switch() -> None:
+    """Header button that flips light / dark (the page reloads in the new theme)."""
+    dark = THEME == "dark"
+    if st.button("", icon=":material/light_mode:" if dark else ":material/dark_mode:", type="tertiary", key="theme_switch",
+                 help="Switch to light mode" if dark else "Switch to dark mode"):
+        st.session_state["_theme_want"] = "Light" if dark else "Dark"
+        st.rerun()
 
 PRIVACY_LINK = "[Privacy policy](?page=privacy)"
 
@@ -58,7 +92,7 @@ def _support_email() -> str:
 if st.query_params.get("page") == "privacy":
     contact = _support_email()
     st.markdown(ui.privacy_policy(f"**{contact}**" if contact else "the support email on the Google sign-in screen"))
-    st.markdown("[← Back to SprintRunway](?)")
+    st.markdown("[← Back to Meskhenet AI](?)")
     st.stop()
 
 DEFAULT_AS_OF = date(2026, 11, 21)
@@ -138,7 +172,7 @@ AUTH_READY = _auth_configured()
 DEV_USER = pt.normalize_email(os.environ.get("SPRINTRUNWAY_DEV_USER", ""))   # local testing only; never a secret
 PORTAL_ON = AUTH_READY or bool(DEV_USER)
 MANAGE_CHOICE = "Manage clients"
-TEMPLATE_PATH = fe.PROJECT_ROOT / "templates" / "sprintrunway_inputs.xlsx"
+TEMPLATE_PATH = fe.PROJECT_ROOT / "templates" / "meskhenet_inputs.xlsx"
 
 
 def _signed_in_email() -> str:
@@ -168,10 +202,9 @@ if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None and pt.trials_enabled():
         st.error(str(exc))
         st.stop()
 if EMAIL and not IS_ADMIN and PORTAL_CLIENT is None:
-    st.html(ui.CSS)
     with st.container(key="sr-panel-unknown"):
         st.html(ui.panel_head("Almost there"))
-        st.markdown(f"You're signed in as **{EMAIL}**, but this email isn't set up for a SprintRunway page yet. "
+        st.markdown(f"You're signed in as **{EMAIL}**, but this email isn't set up for a Meskhenet AI page yet. "
                     "Reply to the email you got from us, or ask your contact to add this address.")
         if AUTH_READY:
             st.button("Sign out", on_click=st.logout, key="signout_unknown")
@@ -190,10 +223,10 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium", ke
     st.html(ui.brand(), width="content")
     if PORTAL_CLIENT:
         chip = "Free trial" if PORTAL_CLIENT.trial else PORTAL_CLIENT.name
-        st.html(f'<span class="sr-chip" style="background: #eef5fd">{ui.escape(chip)}</span>', width="content")
+        st.html(f'<span class="sr-chip" style="background: {ui.ACCENT_SOFT}">{ui.escape(chip)}</span>', width="content")
         choice = PORTAL_CLIENT.name
     elif DEMO_MODE and not IS_ADMIN:
-        st.html('<span class="sr-chip" style="background: #eef5fd">Demo with sample data</span>', width="content")
+        st.html(f'<span class="sr-chip" style="background: {ui.ACCENT_SOFT}">Demo with sample data</span>', width="content")
         choice = SAMPLE_CHOICE
     else:
         portal_names = {_client_label(c): c for c in store.clients()} if IS_ADMIN else {}
@@ -229,6 +262,7 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium", ke
             st.button("Sign out", type="tertiary", on_click=st.logout, key="signout")
         else:
             st.button("Client sign-in", type="tertiary", icon=":material/login:", on_click=st.login, key="signin")
+    theme_switch()
 
 CAN_WRITE = not DEMO_MODE and view_client is None     # local files only; portal briefs are written at upload
 
@@ -260,7 +294,7 @@ def upload_panel(client: pt.Client, first_time: bool) -> None:
         st.caption(f"Free trial: {left} of {pt.TRIAL_MAX_UPLOADS} uploads left. Uploading the filled-in example "
                    "is free. Only you can see this page.")
         if left == 0:
-            st.info("You've used all your trial uploads. Reply to us to keep going with a full SprintRunway page.",
+            st.info("You've used all your trial uploads. Reply to us to keep going with a full Meskhenet AI page.",
                     icon=":material/hourglass_empty:")
             return
     template_buttons(f"up_{first_time}")
@@ -415,7 +449,7 @@ if DEMO_MODE and view_client is None:
     st.info("**This is a demo with a fictional company.** Want this for your own teams? "
             "Send us one spreadsheet and get your brief in minutes.", icon=":material/science:")
 if fe.is_example_data(bundle.budgets):          # the bundled demo uses PROD- IDs, so never here
-    st.warning("**This looks like the SprintRunway example data, not your company's numbers.** "
+    st.warning("**This looks like the Meskhenet AI example data, not your company's numbers.** "
                "Download the blank template and enter your own products to see your real forecast.",
                icon=":material/info:")
 if result.freshness_warnings or result.issues:

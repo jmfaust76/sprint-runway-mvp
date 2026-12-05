@@ -146,7 +146,7 @@ def test_example_always_shows_one_of_each(today, tmp_path):
     assert got == {"EX-PORTAL": ("Critical", "Late"), "EX-BILLING": ("Warning", "At risk"),
                    "EX-REPORTS": ("Healthy", "On track")}
     assert not bundle.issues and fe.is_example_data(bundle.budgets, every=True)
-    assert "looks like the SprintRunway example data" in fe.render_markdown_report(r, bundle)
+    assert "looks like the Meskhenet AI example data" in fe.render_markdown_report(r, bundle)
 
 
 def test_blank_template_has_locked_example_tab_and_new_columns():
@@ -155,7 +155,7 @@ def test_blank_template_has_locked_example_tab_and_new_columns():
     assert wb["Example"].protection.sheet
     headers = [c.value for c in wb["budgets"][1]]
     assert headers[-2:] == ["target_release_date", "deadline_type"] and wb["budgets"].max_row == 1
-    shipped = openpyxl.load_workbook(fe.PROJECT_ROOT / "templates" / "sprintrunway_inputs.xlsx")
+    shipped = openpyxl.load_workbook(fe.PROJECT_ROOT / "templates" / "meskhenet_inputs.xlsx")
     assert shipped.sheetnames == wb.sheetnames, "run scripts/build_input_workbook.py"
 
 

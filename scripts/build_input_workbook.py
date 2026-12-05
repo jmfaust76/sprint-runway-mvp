@@ -1,4 +1,4 @@
-"""Build templates/sprintrunway_inputs.xlsx, the blank input template (with its locked Example tab).
+"""Build templates/meskhenet_inputs.xlsx, the blank input template (with its locked Example tab).
 
 Run from the project folder:
     python scripts/build_input_workbook.py
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 import workbook  # noqa: E402
 
-OUT = ROOT / "templates" / "sprintrunway_inputs.xlsx"
+OUT = ROOT / "templates" / "meskhenet_inputs.xlsx"
 
 if __name__ == "__main__":
     OUT.write_bytes(workbook.blank_template())

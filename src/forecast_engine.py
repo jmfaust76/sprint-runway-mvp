@@ -1,4 +1,4 @@
-"""SprintRunway AI — forecasting engine.
+"""Meskhenet AI — forecasting engine.
 
 Layers (top to bottom):
   1. Data sources  — `CsvSource` (three CSVs) and `ExcelSource` (one .xlsx, one tab per
@@ -198,7 +198,7 @@ class CsvSource:
 
 
 class InputSourceError(Exception):
-    """An input location can't be read as SprintRunway data. The message is written for the user."""
+    """An input location can't be read as Meskhenet AI data. The message is written for the user."""
 
 
 def _cell_text(value) -> str:
@@ -1101,14 +1101,14 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
     tier_icon = {"Critical": "🔴 Critical", "Warning": "🟠 Warning", "Healthy": "🟢 Healthy",
                  "Insufficient Data": "⚪ Insufficient Data"}
     L = [
-        "# SprintRunway — Runway & Turnover-Risk Brief",
+        "# Meskhenet AI — Runway & Turnover-Risk Brief",
         "",
         f"**As-of:** {cfg.as_of_date.isoformat()} · **Last synced:** {synced_txt} · "
         f"**Generated:** {result.generated_at_utc:%Y-%m-%d %H:%M} UTC · **Source:** {bundle.source_label.split(':')[0]}",
         "",
     ]
     if is_example_data(bundle.budgets):
-        L += ["> ⚠️ **This looks like the SprintRunway example data, not your company's numbers.** "
+        L += ["> ⚠️ **This looks like the Meskhenet AI example data, not your company's numbers.** "
               "Download the blank template and enter your own products to get your real forecast.", ""]
     if result.freshness_warnings:
         L += ["> ⚠️ **Data freshness**", *[f"> - {w}" for w in result.freshness_warnings], ""]
@@ -1217,7 +1217,7 @@ def write_snapshot(result: ForecastResult, output_dir: Path) -> Path:
 # CLI
 # --------------------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="SprintRunway budget runway & turnover-risk forecaster")
+    ap = argparse.ArgumentParser(description="Meskhenet AI budget runway & turnover-risk forecaster")
     ap.add_argument("--as-of-date", type=date.fromisoformat, default=date.today(),
                     help="YYYY-MM-DD (default: today)")
     ap.add_argument("--cliff-buffer-weeks", type=float, default=4.0)

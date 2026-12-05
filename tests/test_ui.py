@@ -88,3 +88,22 @@ def test_decisions_come_soonest_first_and_flag_overdue(result):
     dates = [d for d, _ in decs if d is not None]
     assert dates == sorted(dates) and dates[0] == date(2026, 12, 1)
     assert "Overdue" in ui.decisions_panel(result.products, date(2026, 12, 10))
+
+
+def test_light_is_the_default_theme_and_dark_swaps_every_token():
+    try:
+        assert ui.use_theme(None) == "light" and ui.use_theme("bogus") == "light"
+        light = ui.css()
+        assert "#F7F6F2" in light and ui.INK == "#12151C"
+        assert ui.use_theme("dark") == "dark"
+        dark = ui.css()
+        assert "#0E1014" in dark and "#F7F6F2" not in dark and ui.INK == "#F5F3EE"
+        assert ui.TIER_COLOR["Insufficient Data"] == ui.NODATA
+    finally:
+        ui.use_theme("light")
+
+
+def test_brand_shows_the_logo_and_new_name():
+    html = ui.brand()
+    assert "Meskhenet <b>AI</b>" in html and "data:image/png;base64," in html
+    assert "SprintRunway" not in html

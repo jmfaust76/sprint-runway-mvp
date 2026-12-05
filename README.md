@@ -1,8 +1,8 @@
-# SprintRunway AI
+# Meskhenet AI
 
 **Budget-burn, runway, scope-fit and turnover-risk forecasting for engineering teams, without timesheets.**
 
-SprintRunway joins agile delivery signals (velocity, carryover, rework, backlog) with the money side (remaining budget, blended rates, FTE vs. contractor mix, contract end dates, split allocations). The goal is to show engineering and product leaders a year-end budget cliff *before* it forces abrupt cuts.
+Meskhenet AI joins agile delivery signals (velocity, carryover, rework, backlog) with the money side (remaining budget, blended rates, FTE vs. contractor mix, contract end dates, split allocations). The goal is to show engineering and product leaders a year-end budget cliff *before* it forces abrupt cuts.
 
 ## What it shows
 
@@ -59,7 +59,7 @@ Three tables, sent either as **one workbook with three tabs** (recommended) or a
 | `roster_allocations` | Allocation %, blended hourly rate, weekly hours, employment type and contract end date per person per product |
 | `delivery_metrics` | Sprint length, committed velocity, carryover %, rework %, throughput, active blockers and last-synced time per product |
 
-Blank templates are in [`templates/`](templates/). The workbook, [`sprintrunway_inputs.xlsx`](templates/sprintrunway_inputs.xlsx), has drop-downs and number checks built in. The [fill-in guide](templates/FILL_IN_GUIDE.md) defines every column and explains how to pull the metrics from Jira or Azure DevOps.
+Blank templates are in [`templates/`](templates/). The workbook, [`meskhenet_inputs.xlsx`](templates/meskhenet_inputs.xlsx), has drop-downs and number checks built in. The [fill-in guide](templates/FILL_IN_GUIDE.md) defines every column and explains how to pull the metrics from Jira or Azure DevOps.
 
 ### Client folders
 
@@ -153,7 +153,7 @@ src/
 data/                  # fictional sample inputs
 templates/             # blank input workbook and CSVs + fill-in guide
 scripts/
-  build_input_workbook.py   # regenerates templates/sprintrunway_inputs.xlsx from the engine's columns
+  build_input_workbook.py   # regenerates templates/meskhenet_inputs.xlsx from the engine's columns
   write_demo_summary.py     # writes the demo's Claude summary for the sample data
 tests/                 # pytest suite
 output/                # generated briefs and forecasts for the sample data (gitignored)
