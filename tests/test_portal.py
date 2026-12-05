@@ -221,7 +221,8 @@ def test_privacy_page_is_public_and_names_the_contact(monkeypatch, tmp_path):
     at = _app(monkeypatch, tmp_path, "", admins="me@sprintrunway.com", page="privacy")
     assert not at.exception
     text = " ".join(m.value for m in at.markdown)
-    assert "privacy policy" in text.lower() and "me@sprintrunway.com" in text
+    assert "privacy policy" in text.lower() and "contact@meskhenetai.com" in text
+    assert "me@sprintrunway.com" not in text          # the admin's own email is never shown publicly
     assert "Decisions needed" not in _html(at)
 
 

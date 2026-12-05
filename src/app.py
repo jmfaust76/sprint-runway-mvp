@@ -82,11 +82,12 @@ def theme_switch() -> None:
 PRIVACY_LINK = "[Privacy policy](?page=privacy)"
 
 
+SUPPORT_EMAIL = "contact@meskhenetai.com"     # public business address (forwards to the owner)
+
+
 def _support_email() -> str:
-    """Contact address for the privacy page: SPRINTRUNWAY_SUPPORT_EMAIL, else the first admin (kept out of the repo)."""
-    explicit = pt.normalize_email(os.environ.get("SPRINTRUNWAY_SUPPORT_EMAIL", ""))
-    admins = sorted(pt.admin_emails())
-    return explicit or (admins[0] if admins else "")
+    """Contact address for the privacy page: SPRINTRUNWAY_SUPPORT_EMAIL if set, else the public business address."""
+    return pt.normalize_email(os.environ.get("SPRINTRUNWAY_SUPPORT_EMAIL", "")) or SUPPORT_EMAIL
 
 
 if st.query_params.get("page") == "privacy":
