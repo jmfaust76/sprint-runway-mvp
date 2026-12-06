@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meskhenet AI · Budget runway for engineering teams</title>
+<meta name="description" content="See which engineering teams run out of budget before the period ends, which contractor contracts end first, and which releases miss their date. From one spreadsheet, no Jira access or timesheets.">
+<link rel="icon" type="image/png" href="img/meskhenet-icon.png">
+<link rel="apple-touch-icon" href="img/meskhenet-icon.png">
+<meta property="og:title" content="Meskhenet AI · Budget runway for engineering teams">
+<meta property="og:description" content="See which teams run out of budget before the period ends, from one spreadsheet. No Jira access or timesheets.">
+<meta property="og:image" content="https://meskhenetai.com/img/share.jpg">
+<meta property="og:url" content="https://meskhenetai.com/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  /* Meskhenet AI brand (mybrand.md), light mode */
+  :root {
+    --page: #F7F6F2; --surface: #FFFFFF; --line: #E5E2D9; --gold-line: rgba(138, 101, 34, 0.35);
+    --ink: #12151C; --ink2: #5A6270; --bronze: #8A6522; --gold: #C89D46; --champagne: #E6C67A;
+    --sapphire: #1D56E8; --sapphire-soft: #EDF2FD; --lapis: #0E2E7A;
+    --head: "Space Grotesk", Inter, -apple-system, sans-serif;
+    --body: Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 400 17px/1.55 var(--body);
+         -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+  a { color: var(--sapphire); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  /* header */
+  header { position: sticky; top: 0; z-index: 10; background: rgba(247, 246, 242, 0.92);
+           backdrop-filter: blur(8px); border-bottom: 1px solid var(--gold-line); }
+  .bar { display: flex; align-items: center; gap: 16px; height: 68px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+  .brand img { height: 36px; width: auto; display: block; }
+  .wordmark { font: 600 20px/1 Cinzel, "Times New Roman", serif; letter-spacing: 0.04em; }
+  .wordmark b { font-weight: 600; color: var(--bronze); }
+  .bar nav { margin-left: auto; display: flex; gap: 10px; }
+
+  /* buttons */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 18px;
+         border-radius: 6px; font: 600 15px/1 var(--body); text-decoration: none; white-space: nowrap;
+         transition: background-color .15s, border-color .15s; }
+  .btn-primary { background: var(--bronze); color: #fff; border: 1px solid var(--bronze); }
+  .btn-primary:hover { background: #6F511B; border-color: #6F511B; }
+  .btn-ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+  .btn-ghost:hover { border-color: var(--bronze); }
+  .btn:focus-visible { outline: 3px solid var(--sapphire); outline-offset: 2px; }
+
+  /* hero */
+  .hero { padding-top: 72px; padding-bottom: 40px; text-align: center; }
+  .eyebrow { display: inline-block; padding: 5px 12px; border-radius: 6px; background: var(--sapphire-soft);
+             color: var(--sapphire); font-size: 14px; font-weight: 600; }
+  h1 { margin: 18px auto 0; max-width: 18em; font: 600 clamp(34px, 5.2vw, 56px)/1.08 var(--head);
+       letter-spacing: -0.025em; text-wrap: balance; }
+  .lead { margin: 20px auto 0; max-width: 40em; font-size: 19px; color: var(--ink2); text-wrap: pretty; }
+  .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
+  .fine { margin-top: 14px; font-size: 14px; color: var(--ink2); }
+
+  /* screenshot */
+  .shot { margin: 44px auto 0; max-width: 1040px; }
+  .shot img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line);
+              box-shadow: 0 1px 2px rgba(18, 21, 28, 0.04), 0 24px 48px rgba(18, 21, 28, 0.08); }
+  .shot figcaption { margin-top: 12px; font-size: 14px; color: var(--ink2); text-align: center; }
+
+  /* sections */
+  section { padding: 72px 0; }
+  section + section { border-top: 1px solid var(--gold-line); }
+  h2 { margin: 0; font: 600 clamp(26px, 3.4vw, 36px)/1.15 var(--head); letter-spacing: -0.02em; text-wrap: balance; }
+  .sub { margin: 12px 0 0; max-width: 46em; color: var(--ink2); }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 32px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 24px; }
+  .card h3 { margin: 0; font: 600 19px/1.25 var(--head); letter-spacing: -0.01em; }
+  .card p { margin: 10px 0 0; color: var(--ink2); font-size: 16px; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-bottom: 14px;
+         border-radius: 6px; border: 1px solid var(--gold-line); color: var(--bronze); font: 600 15px/1 var(--head); }
+  .icon { width: 32px; height: 32px; margin-bottom: 14px; display: block; }
+  .who { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; padding: 0; list-style: none; }
+  .who li { padding: 6px 12px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: 15px; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: start; }
+  .checks { margin: 24px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+  .checks li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; }
+  .checks svg { margin-top: 4px; }
+
+  /* closing */
+  .closing { text-align: center; }
+  .closing .sub { margin-left: auto; margin-right: auto; }
+
+  footer { border-top: 1px solid var(--gold-line); padding: 28px 0 40px; font-size: 14px; color: var(--ink2); }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+  .foot a { color: var(--ink2); }
+  .foot .spacer { margin-left: auto; }
+
+  @media (max-width: 860px) {
+    .grid, .two { grid-template-columns: 1fr; }
+    .two { gap: 8px; }
+  }
+  @media (max-width: 560px) {
+    .wrap { padding: 0 18px; }
+    .bar { height: 60px; }
+    .brand img { height: 30px; }
+    .wordmark { font-size: 17px; }
+    .bar .btn-ghost { display: none; }
+    .bar .btn { height: 38px; padding: 0 12px; font-size: 14px; }
+    .hero { padding-top: 48px; padding-bottom: 28px; }
+    .lead { font-size: 17px; }
+    .cta .btn { width: 100%; }
+    section { padding: 52px 0; }
+    .foot .spacer { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="/" aria-label="Meskhenet AI home">
+      <img src="img/meskhenet-mark-light.png" alt="" width="74" height="36">
+      <span class="wordmark">Meskhenet <b>AI</b></span>
+    </a>
+    <nav aria-label="App">
+      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Try the demo</a>
+      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Client sign-in</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <span class="eyebrow">Budget runway for engineering teams</span>
+    <h1>See which teams run out of budget before the period ends.</h1>
+    <p class="lead">Meskhenet AI turns one spreadsheet (remaining budget per product, who's allocated where, and four
+      sprint numbers) into a runway forecast and a short brief for leadership. No Jira access, no timesheets.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Start a free trial</a>
+      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Explore the demo</a>
+    </div>
+    <p class="fine">Free to try. Sign in with Google on the app, download the template, and upload it.</p>
+
+    <figure class="shot">
+      <img src="img/demo-leadership.webp" width="1600" height="1035" loading="eager"
+           alt="Meskhenet AI leadership view: 2 of 4 products may run out of money before Dec 31, with $705,000 left and dated decisions to renew, convert or release contractors.">
+      <figcaption>The leadership view of the demo, using a fictional company's numbers.</figcaption>
+    </figure>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <h2>What you see for every product</h2>
+      <p class="sub">The money side and the delivery side, in one place, before budget cuts force rushed decisions.</p>
+      <div class="grid">
+        <div class="card">
+          <svg class="icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#FBF3E0" stroke="rgba(138,101,34,.35)"/><path d="M8 10 L14 16 L18 13 L24 21" stroke="#8A6522" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 24 H24" stroke="#8A6522" stroke-width="2" stroke-linecap="round" opacity=".5"/></svg>
+          <h3>When the money runs out</h3>
+          <p>The date each product runs out at today's pace, and again if work slips, compared with the end of your budget period.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#EDF2FD" stroke="rgba(29,86,232,.3)"/><rect x="8" y="9" width="16" height="4" rx="2" fill="#1D56E8"/><rect x="8" y="15" width="11" height="4" rx="2" fill="#1D56E8" opacity=".6"/><rect x="8" y="21" width="6" height="4" rx="2" fill="#1D56E8" opacity=".3"/></svg>
+          <h3>What the money actually covers</h3>
+          <p>How much of the remaining backlog the budget pays for, and whether each product finishes by its due date.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#FBF3E0" stroke="rgba(138,101,34,.35)"/><rect x="8" y="9" width="16" height="15" rx="2.5" stroke="#8A6522" stroke-width="2" fill="none"/><path d="M8 14 H24 M12 7 V11 M20 7 V11" stroke="#8A6522" stroke-width="2" stroke-linecap="round"/></svg>
+          <h3>Who leaves before you decide</h3>
+          <p>Contractor contracts that end before the budget period does, with the date a renew, convert or release decision is due.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>How it works</h2>
+      <div class="grid">
+        <div class="card">
+          <span class="num">1</span>
+          <h3>Download the template</h3>
+          <p>Three small tables: budgets, team allocations and recent sprint numbers. A filled-in example shows the way.</p>
+        </div>
+        <div class="card">
+          <span class="num">2</span>
+          <h3>Fill it in and upload</h3>
+          <p>Role-average rates are fine and names are optional. Missing values are flagged, never silently filled in.</p>
+        </div>
+        <div class="card">
+          <span class="num">3</span>
+          <h3>Get your brief</h3>
+          <p>In minutes: runway per product, the decisions leadership needs to make, and a brief you can download and share.</p>
+        </div>
+      </div>
+      <ul class="who" aria-label="Who it's for">
+        <li>VPs of Engineering</li><li>Delivery and PMO directors</li><li>Product owners</li><li>Scrum masters</li>
+        <li>Teams with mixed employee and contractor rosters</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap two">
+      <div>
+        <h2>Built to handle people data carefully</h2>
+        <p class="sub">You don't need to send real names, and nothing you download contains them.</p>
+      </div>
+      <ul class="checks">
+        <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Reports and exports identify people by member ID only.</span></li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>No timesheets: weekly cost comes from allocation, rate and hours per week.</span></li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Each sign-in sees only its own company's page.</span></li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Delete your company's data at any time. <a href="https://sprintrunway-demo.streamlit.app/?page=privacy">Privacy policy</a></span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="closing">
+    <div class="wrap">
+      <h2>Check your runway before the year ends</h2>
+      <p class="sub">Try it on the demo company, or sign in and upload your own numbers. Questions? Email
+        <a href="mailto:contact@meskhenetai.com">contact@meskhenetai.com</a>.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Start a free trial</a>
+        <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Explore the demo</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>© 2026 Meskhenet AI</span>
+    <a href="mailto:contact@meskhenetai.com">contact@meskhenetai.com</a>
+    <a href="https://sprintrunway-demo.streamlit.app/?page=privacy">Privacy</a>
+    <span class="spacer">Pronounced "mes-KEN-et"</span>
+  </div>
+</footer>
+
+</body>
+</html>
