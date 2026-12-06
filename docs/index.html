@@ -49,6 +49,9 @@
   .btn-primary:hover { background: #6F511B; border-color: #6F511B; }
   .btn-ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
   .btn-ghost:hover { border-color: var(--bronze); }
+  .btn-link { background: none; border: 1px solid transparent; color: var(--ink); padding: 0 12px; }
+  .btn-link:hover { color: var(--bronze); }
+  .btn .sm { display: none; }
   .btn:focus-visible { outline: 3px solid var(--sapphire); outline-offset: 2px; }
 
   /* hero */
@@ -105,6 +108,10 @@
     .brand img { height: 30px; }
     .wordmark { font-size: 17px; }
     .bar .btn-ghost { display: none; }
+    .bar nav { gap: 4px; }
+    .bar .btn-link { width: 38px; padding: 0; }
+    .bar .btn-link span, .btn .lg { display: none; }
+    .btn .sm { display: inline; }
     .bar .btn { height: 38px; padding: 0 12px; font-size: 14px; }
     .hero { padding-top: 48px; padding-bottom: 28px; }
     .lead { font-size: 17px; }
@@ -123,8 +130,11 @@
       <span class="wordmark">Meskhenet <b>AI</b></span>
     </a>
     <nav aria-label="App">
+      <a class="btn btn-link" href="mailto:contact@meskhenetai.com" aria-label="Contact us: contact@meskhenetai.com" title="contact@meskhenetai.com">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="3.5" width="15" height="11" rx="2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M2.5 5 L9 10 L15.5 5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Contact</span></a>
       <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Try the demo</a>
-      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Client sign-in</a>
+      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app"><span class="lg">Client sign-in</span><span class="sm">Sign in</span></a>
     </nav>
   </div>
 </header>

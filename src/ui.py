@@ -29,6 +29,8 @@ TIERS = ("Critical", "Warning", "Healthy", "Insufficient Data")
 FONT = "Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
 HEAD_FONT = "'Space Grotesk', Inter, -apple-system, sans-serif"
 MARK_FONT = "Cinzel, 'Times New Roman', serif"
+CONTACT_EMAIL = "contact@meskhenetai.com"     # public business address
+SITE_URL = "https://meskhenetai.com"
 
 PALETTES: dict[str, dict] = {
     "light": dict(
@@ -200,12 +202,17 @@ div[class*="st-key-sr-panel"] {{
 .sr-row-date {{ font-size: 20px; font-weight: 600; letter-spacing: -0.015em; color: {INK}; }}
 .sr-row-say {{ font-size: 16px; line-height: 1.45; color: {INK}; }}
 
+/* footer */
+.sr-footer {{ margin-top: 32px; padding-top: 16px; border-top: 1px solid {GOLD_LINE}; display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: {INK2}; }}
+.sr-footer a {{ color: {INK2}; }}
+.sr-footer a:hover {{ color: {GOLD_TEXT}; }}
+
 /* ---------- phones ---------- */
 @media (max-width: 640px) {{
   [data-testid="stMainBlockContainer"] {{ padding: 0 16px 32px; }}
   .st-key-sr-topbar .st-key-client {{ order: 3; flex: 1 0 100%; width: 100% !important; max-width: none !important; }}
   .st-key-sr-topbar .st-key-write_reports {{ display: none; }}
-  .st-key-sr-topbar {{ position: relative; }}
+  .st-key-sr-topbar {{ position: relative; padding-right: 40px; }}
   .st-key-sr-topbar .st-key-theme_switch {{ position: absolute; top: 12px; right: 0; width: auto !important; }}
   .sr-logo {{ height: 28px; }}
   .sr-wordmark {{ font-size: 16px; }}
@@ -365,6 +372,14 @@ def logo_mark() -> str:
 
 def brand() -> str:
     return f'<div class="sr-brand">{logo_mark()}<span class="sr-wordmark">Meskhenet <b>AI</b></span></div>'
+
+
+def footer() -> str:
+    """Bottom line on every page: the website, the contact email and the privacy policy."""
+    return (f'<div class="sr-footer"><span>© 2026 Meskhenet AI</span>'
+            f'<a href="{SITE_URL}" target="_blank" rel="noopener">meskhenetai.com</a>'
+            f'<a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>'
+            f'<a href="?page=privacy" target="_self">Privacy policy</a></div>')
 
 
 def period_ends(P: pd.DataFrame) -> list[date]:

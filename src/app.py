@@ -82,12 +82,9 @@ def theme_switch() -> None:
 PRIVACY_LINK = "[Privacy policy](?page=privacy)"
 
 
-SUPPORT_EMAIL = "contact@meskhenetai.com"     # public business address (forwards to the owner)
-
-
 def _support_email() -> str:
     """Contact address for the privacy page: SPRINTRUNWAY_SUPPORT_EMAIL if set, else the public business address."""
-    return pt.normalize_email(os.environ.get("SPRINTRUNWAY_SUPPORT_EMAIL", "")) or SUPPORT_EMAIL
+    return pt.normalize_email(os.environ.get("SPRINTRUNWAY_SUPPORT_EMAIL", "")) or ui.CONTACT_EMAIL
 
 
 if st.query_params.get("page") == "privacy":
@@ -402,6 +399,7 @@ if view_client is not None:
         with st.container(key="sr-panel-welcome"):
             st.html(ui.panel_head("Get your brief"))
             upload_panel(view_client, first_time=True)
+        st.html(ui.footer())
         st.stop()
     data_dir, client_name = store.local_file(view_client.client_id, upload_record), view_client.name
     output_dir = store.output_dir(view_client.client_id)
@@ -440,6 +438,7 @@ try:
 except (fe.InputSourceError, FileNotFoundError) as exc:
     strip_slot.html(ui.info_strip(as_of, None, None))
     st.error(f"**Can't load {client_name}:** {exc}")
+    st.html(ui.footer())
     st.stop()
 P, K = result.products, result.kpis
 
@@ -447,8 +446,10 @@ synced = [t for t in P["last_synced_utc"] if t is not None and not pd.isna(t)]
 strip_slot.html(ui.info_strip(as_of, P, max(synced) if synced else None))
 
 if DEMO_MODE and view_client is None:
-    st.info("**This is a demo with a fictional company.** Want this for your own teams? "
-            "Send us one spreadsheet and get your brief in minutes.", icon=":material/science:")
+    email = f"[{ui.CONTACT_EMAIL}](mailto:{ui.CONTACT_EMAIL})"
+    ask = (f"Start a free trial with **Client sign-in**, or email {email}." if AUTH_READY else f"Email {email}.")
+    st.info(f"**This is a demo with a fictional company.** Want this for your own teams? {ask}",
+            icon=":material/science:")
 if fe.is_example_data(bundle.budgets):          # the bundled demo uses PROD- IDs, so never here
     st.warning("**This looks like the Meskhenet AI example data, not your company's numbers.** "
                "Download the blank template and enter your own products to see your real forecast.",
@@ -739,3 +740,5 @@ with tab_reports, st.container(key="sr-panel-reports"):
                 store.delete_client_data(view_client.client_id)
                 st.session_state.pop("processed_upload", None)
                 st.rerun()
+
+st.html(ui.footer())

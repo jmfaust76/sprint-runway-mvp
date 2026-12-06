@@ -107,3 +107,8 @@ def test_brand_shows_the_logo_and_new_name():
     html = ui.brand()
     assert "Meskhenet <b>AI</b>" in html and "data:image/png;base64," in html
     assert "SprintRunway" not in html
+
+
+def test_footer_shows_site_email_and_privacy():
+    html = ui.footer()
+    assert "mailto:contact@meskhenetai.com" in html and "https://meskhenetai.com" in html and "?page=privacy" in html
