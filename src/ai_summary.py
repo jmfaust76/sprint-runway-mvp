@@ -186,6 +186,9 @@ def build_facts(result: fe.ForecastResult) -> dict:
                       for d in fe.leadership_decisions(P, cfg.as_of_date)],
         "products": products,
     }
+    left_out = fe.uncounted_products(P)
+    if left_out:                                  # only when it applies, so other facts keep their hash
+        facts["products_not_counted_in_spending_because_costs_are_missing"] = left_out
     if K.get("products_with_due_date"):
         facts["portfolio"]["schedule"] = {"products_with_due_date": int(K["products_with_due_date"]),
                                           "late": int(K["products_late"]),

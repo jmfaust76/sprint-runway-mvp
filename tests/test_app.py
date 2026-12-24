@@ -50,6 +50,7 @@ def test_products_view_has_one_section_per_product(monkeypatch):
     assert len(at.expander) == 4 and "Product 1" in at.expander[0].label
     text = " ".join(m.value for m in at.markdown)
     assert "Recommended actions" in text and "Contractors leaving" in text and "EMP-11" in text
+    assert ", ," not in text and "on Mar 12, 38% of spending" in text
 
 
 def test_settings_live_on_how_it_works_and_reach_every_view(monkeypatch):

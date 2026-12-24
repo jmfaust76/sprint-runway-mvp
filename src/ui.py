@@ -508,6 +508,9 @@ def support_line(P: pd.DataFrame, as_of: date) -> str:
         out.append(f"{fe.join_names(names)} {'is' if len(late) == 1 else 'are'} "
                    f"{'also ' if out and 'after its' in out[0] else ''}on pace to miss {'its' if len(late) == 1 else 'their'} due "
                    f"date{'' if len(late) == 1 else 's'}.")
+    nodata = [escape(n) for n in P.loc[P["risk_tier"] == "Insufficient Data", "display_name"]]
+    if nodata and len(at_risk(P)):                       # with nothing at risk, the headline already says it
+        out.append(f"{fe.join_names(nodata)} can’t be checked until missing numbers are filled in.")
     decs = fe.leadership_decisions(P, as_of)
     if decs:
         d = decs[0].due
@@ -524,18 +527,23 @@ def hero(P: pd.DataFrame, K: dict, as_of: date) -> str:
 def kpi_cards(P: pd.DataFrame, K: dict) -> str:
     n, n_risk = int(K["product_count"]), int(K["products_at_cliff_risk"])
     burn, contr = K["portfolio_weekly_burn"], K["portfolio_contractor_weekly_burn"]
-    backlog = float(P["remaining_backlog_points"].sum(skipna=True))
+    counted = P[P["base_unfunded_points"].notna()]           # "of 530 left" covers the same products as the points
+    backlog = float(counted["remaining_backlog_points"].sum())
     counts = P["risk_tier"].value_counts()
     mix = [f"{int(counts[t])} {w}" for t, w in (("Critical", "critical"), ("Warning", "warning"),
                                                 ("Insufficient Data", "missing data")) if counts.get(t, 0)]
     dated, late, risk = (int(K[k]) for k in ("products_with_due_date", "products_late", "products_schedule_at_risk"))
     due_mix = [f"{v} {w}" for v, w in ((late, "late"), (risk, "at risk")) if v]
+    left_out = len(fe.uncounted_products(P))
     cards = [
         ("Money left", money(K["total_remaining_budget"]), f"across {plural(n, 'product')}", False),
-        ("Spending per week", money(burn), f"{contr / burn * 100:.0f}% on contractors" if burn else "No spending found", False),
+        ("Spending per week", money(burn) if burn or not left_out else "Not known",
+         (f"{contr / burn * 100:.0f}% on contractors" if burn else "" if left_out else "No spending found")
+         + (("; " if burn else "") + f"{plural(left_out, 'product')} not counted" if left_out else ""), False),
         ("Products at risk", f"{n_risk} of {n}", ", ".join(mix) or "None", n_risk > 0),
-        ("Work the money won’t cover", f"{K['unfunded_backlog_points']:,.0f} pts",
-         f"of {backlog:,.0f} left; {K['slip_unfunded_backlog_points']:,.0f} if work slips", False),
+        ("Work the money won’t cover", f"{K['unfunded_backlog_points']:,.0f} pts" if len(counted) else "Not known",
+         f"of {backlog:,.0f} left; {K['slip_unfunded_backlog_points']:,.0f} if work slips" if len(counted) else
+         "Numbers are missing", False),
         ("Due dates at risk", f"{late + risk} of {dated}" if dated else "Not set",
          (", ".join(due_mix) or "All on track") if dated else "Add due dates to see finish risk", late + risk > 0),
     ]
@@ -669,7 +677,8 @@ def contractors_leaving(p) -> str:
     if p["rolloff"]:
         return f"{len(p['rolloff'])} by {md(max(r['contract_end_date'] for r in p['rolloff']))}"
     pe = as_date(p["period_end"])
-    return f"None before {md(pe)}" if (num(p["contractor_weekly_burn"]) or 0) > 0 and pe else "None"
+    burn = num(p["contractor_weekly_burn"])                  # None: spending isn't known, so there may be contractors
+    return f"None before {md(pe)}" if (burn is None or burn > 0) and pe else "None"
 
 
 def products_table(P: pd.DataFrame, K: dict) -> str:

@@ -111,7 +111,7 @@ def test_exports_never_show_the_labels_people_typed(tmp_path):
     text = paths["report"].read_text() + paths["forecast"].read_text()
     assert "Priya" not in text and "Raman" not in text and "EMP-" in text
     assert "Team tab, row 2" in text and "Hourly rate ($): missing value" in text
-    assert "spending looks lower" in text
+    assert "Spending for this product can't be worked out" in text
 
 
 def test_product_names_match_in_any_capitalization_and_tabs_may_be_numbered(tmp_path):

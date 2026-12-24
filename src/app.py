@@ -614,7 +614,7 @@ def product_section(i: int, p, names) -> None:
     label = f"{TIER_MD[p['risk_tier']]} **{p['display_name']}** · {status}"
     if p["target_release_date"] is not None:
         label += f" · {p['schedule_status']}"
-    with st.container(key=f"product-{i}"), st.expander(label, expanded=p["risk_tier"] in ("Critical", "Warning")):
+    with st.container(key=f"product-{i}"), st.expander(label, expanded=p["risk_tier"] != "Healthy"):
         st.markdown(p["risk_reason"])
         st.html(ui.product_facts(p))
         if p["target_release_date"] is not None:
@@ -631,8 +631,8 @@ def product_section(i: int, p, names) -> None:
             st.markdown(":orange[:material/call_split:] **People split across products:** " + "; ".join(items))
         if p["rolloff"]:
             items = [f"{names.get(r['member_id'], r['member_id'])} ({r['member_id']}, {r['role']}) on "
-                     f"{ui.md(r['contract_end_date'])}{', in the grace period' if r.get('in_buffer') else ''}, "
-                     f"{r['share_of_burn_pct']:.0f}% of spending" for r in p["rolloff"]]
+                     f"{ui.md(r['contract_end_date'])}{', in the grace period' if r.get('in_buffer') else ''}{fe._share(r)}"
+                     for r in p["rolloff"]]
             st.markdown(":red[:material/person_remove:] **Contractors leaving:** " + "; ".join(items))
         st.markdown("**Recommended actions**")
         st.markdown("\n".join(f"1. {act}" for act in p["actions"]).replace("$", "\\$"))

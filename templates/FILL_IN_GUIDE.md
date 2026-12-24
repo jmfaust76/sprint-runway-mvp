@@ -96,7 +96,7 @@ We never guess a missing number.
 - **Hours per week or sprint length:** 40 hours and 2 weeks are used, and noted.
 - **Contractor with no contract end date:** listed, because we can't tell when they leave.
 - **No due date:** listed, and that product's schedule isn't checked.
-- **Blank hourly rate or % of time:** listed, and that person's cost isn't counted. Spending then looks lower than it is, so fix these before you rely on the forecast.
+- **Blank hourly rate or % of time:** listed, and that product shows **Insufficient data** until it's filled in. One missing cost would make the money look like it lasts longer than it does.
 - **Anything else blank or unreadable:** listed with its tab, row and column.
 
 Fix the file and upload it again whenever you like.

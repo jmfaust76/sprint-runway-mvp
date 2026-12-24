@@ -599,7 +599,7 @@ def validate_roster(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIss
     start = len(issues)
     df = _parse_numeric(df, ["allocation_pct", "blended_hourly_rate"], "roster", issues, id_col="product_id")
     for i in issues[start:]:                              # say what the gap does to the forecast
-        i.message += ". This person's cost isn't counted, so spending looks lower and the money looks like it lasts longer"
+        i.message += ". Spending for this product can't be worked out until this is filled in"
     _flag_fractions(df, ["allocation_pct"], "roster", issues, label_col="member_id")
     df = _parse_numeric(df, ["weekly_hours"], "roster", issues, allow_blank=("weekly_hours",))
     filled = df["weekly_hours"].isna()
@@ -710,15 +710,24 @@ def compute_member_burn(roster: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
     return df
 
 
+def missing_cost_ids(member_burn: pd.DataFrame, pid: str) -> list[str]:
+    """People on this product whose weekly cost isn't known (blank or unreadable rate or % of time)."""
+    here = member_burn[(member_burn["product_id"] == pid) & member_burn["weekly_cost"].isna()]
+    return list(dict.fromkeys(here["member_id"]))
+
+
 def compute_product_burn(member_burn: pd.DataFrame, product_ids: list[str]) -> pd.DataFrame:
+    """Weekly burn per product. NaN (never a partial total) when nobody is assigned or anyone's cost is unknown."""
     weekly = member_burn.pivot_table(index="product_id", columns="cost_type", values="weekly_cost",
                                      aggfunc="sum", fill_value=0.0)
     out = pd.DataFrame(index=pd.Index(product_ids, name="product_id"))
     out["fte_weekly_burn"] = weekly.get("FTE", pd.Series(dtype=float)).reindex(out.index).fillna(0.0)
     out["contractor_weekly_burn"] = weekly.get("Contractor", pd.Series(dtype=float)).reindex(out.index).fillna(0.0)
+    known = [pid in set(member_burn["product_id"]) and not missing_cost_ids(member_burn, pid) for pid in out.index]
+    out.loc[[not k for k in known], ["fte_weekly_burn", "contractor_weekly_burn"]] = float("nan")
+    out["burn_known"] = known
     out["weekly_burn"] = out["fte_weekly_burn"] + out["contractor_weekly_burn"]
     out["contractor_share_pct"] = (out["contractor_weekly_burn"] / out["weekly_burn"].where(out["weekly_burn"] > 0) * 100)
-    out["has_roster"] = out.index.isin(member_burn["product_id"].unique())
     return out.reset_index()
 
 
@@ -791,10 +800,11 @@ def project_scenarios(budgets: pd.DataFrame, metrics: pd.DataFrame, member_burn:
             schedule = daily_burn_schedule(members, as_of, horizon, p["burn_mult"], cfg.honor_contract_end_dates)
             fte = pb_idx.loc[pid, "fte_weekly_burn"] * p["burn_mult"]
             con = pb_idx.loc[pid, "contractor_weekly_burn"] * p["burn_mult"]
-            runway_days = simulate_runway(b["remaining_budget"], schedule) if members.shape[0] else None
+            burn_known = bool(pb_idx.loc[pid, "burn_known"])
+            runway_days = simulate_runway(b["remaining_budget"], schedule) if burn_known else None
             depletion = as_of + timedelta(days=math.floor(runway_days)) if runway_days is not None else None
 
-            spend_to_pe = sum(schedule[: max(days_to_pe, 0)]) if days_to_pe is not None else float("nan")
+            spend_to_pe = sum(schedule[: max(days_to_pe, 0)]) if days_to_pe is not None and burn_known else float("nan")
             gap_at_pe = b["remaining_budget"] - spend_to_pe  # + surplus / - shortfall at period_end
             variance_days = (depletion - period_end).days if (depletion and period_end) else None
 
@@ -1057,6 +1067,9 @@ def recommend_actions(p: dict, cfg: ForecastConfig) -> list[str]:
     """Rule-based PO / Leadership actions. Uses member_id only (export-safe). Dates come from product_decisions."""
     acts: list[str] = []
     tier = p["risk_tier"]
+    if p.get("missing_cost_ids"):
+        acts.append(f"PO: fill in the missing hourly rate or % of time for {join_names(p['missing_cost_ids'])}, then run the "
+                    "forecast again.")
     base_gap, slip_gap = p["base_gap_at_period_end"], p["slip_gap_at_period_end"]
     when = {d.kind: d for d in product_decisions(p, cfg.as_of_date)}
     if "contractors" in when:
@@ -1171,6 +1184,11 @@ def compute_delta(products: pd.DataFrame, snapshot_path: Path) -> list[str]:
     return [header] + (lines or ["No material changes."])
 
 
+def uncounted_products(products: pd.DataFrame) -> list[str]:
+    """Names of products left out of the spending totals because their spending isn't known."""
+    return products.loc[products["base_weekly_burn"].isna(), "display_name"].tolist()
+
+
 def key_drivers(products: pd.DataFrame) -> list[str]:
     """Plain-language drivers of current risk, derived only from computed values."""
     out = []
@@ -1221,9 +1239,18 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
         pid = b["product_id"]
         met = m_idx.loc[pid] if pid in m_idx.index else None
         base, opt, slip = (s_idx.loc[(pid, s)] for s in SCENARIOS)
-        has_data = bool(pb_idx.loc[pid, "has_roster"]) and not pd.isna(b["remaining_budget"])
+        has_data = bool(pb_idx.loc[pid, "burn_known"]) and not pd.isna(b["remaining_budget"])
+        no_cost = missing_cost_ids(member_burn, pid)
         tier, reason = classify_cliff_risk(base["projected_depletion_date"], slip["projected_depletion_date"],
                                            b["period_end"], cfg, has_data)
+        if no_cost:
+            reason = (f"Hourly rate or % of time is missing for {join_names(no_cost)}, so spending isn't known and money "
+                      "risk can't be assessed.")
+            days_to_pe = (b["period_end"] - cfg.as_of_date).days if b["period_end"] else 0
+            known = daily_burn_schedule(member_burn[member_burn["product_id"] == pid], cfg.as_of_date, max(days_to_pe, 0),
+                                        1.0, cfg.honor_contract_end_dates)
+            if simulate_runway(b["remaining_budget"], known) is not None:       # the missing cost can only make it worse
+                reason += " The costs we do have already use up the money before the budget period ends."
         due = b["target_release_date"]
         sched, sched_reason = classify_schedule(base["projected_completion_date"], slip["projected_completion_date"],
                                                 due, b["period_end"], b["deadline_type"])
@@ -1266,6 +1293,7 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
             "risk_tier": tier,
             "tier_rank": TIER_ORDER[tier],
             "risk_reason": reason,
+            "missing_cost_ids": no_cost,
             "target_release_date": due,
             "deadline_type": b["deadline_type"],
             "base_completion_date": done,
@@ -1323,7 +1351,7 @@ def budget_trajectories(bundle: InputBundle, result: ForecastResult, end_date: d
     for _, b in bundle.budgets.iterrows():
         pid = b["product_id"]
         members = result.member_burn[result.member_burn["product_id"] == pid]
-        if members.empty or pd.isna(b["remaining_budget"]):
+        if members.empty or members["weekly_cost"].isna().any() or pd.isna(b["remaining_budget"]):
             continue
         for scen in scenarios:
             sched = daily_burn_schedule(members, cfg.as_of_date, horizon, params[scen]["burn_mult"],
@@ -1339,6 +1367,11 @@ def budget_trajectories(bundle: InputBundle, result: ForecastResult, end_date: d
 # --------------------------------------------------------------------------------------
 # 4. Exporters (member_id only — no personal names)
 # --------------------------------------------------------------------------------------
+def _share(r: dict) -> str:
+    """', 38% of spending', or nothing when the product's spending isn't known."""
+    return "" if pd.isna(r["share_of_burn_pct"]) else f", {r['share_of_burn_pct']:.0f}% of spending"
+
+
 def _fmt_date(d) -> str:
     return d.isoformat() if isinstance(d, date) else "n/a"
 
@@ -1432,6 +1465,8 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
            f"{k['products_with_due_date'] - k['products_late'] - k['products_schedule_at_risk']} on track or not "
            f"estimable (of {k['products_with_due_date']} with a due date).", ""]
           if k["products_with_due_date"] else []),
+        *([f"**Not counted in spending or uncovered work:** {join_names(uncounted_products(P))}. Costs are missing.", ""]
+          if uncounted_products(P) else []),
         "## What Changed / Executive Delta Summary",
         "",
         *[f"- {line}" for line in result.delta_summary],
@@ -1483,8 +1518,8 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
             L.append("- ⚠️ **People split across products:** " + "; ".join(items))
         if p["rolloff"]:
             items = [f"{r['member_id']} ({r['role']}) ends {_day(r['contract_end_date'])}"
-                     f"{' (inside the grace period)' if r.get('in_buffer') else ''}, "
-                     f"{r['share_of_burn_pct']:.0f}% of spending" for r in p["rolloff"]]
+                     f"{' (inside the grace period)' if r.get('in_buffer') else ''}{_share(r)}"
+                     for r in p["rolloff"]]
             L.append("- 🔻 **Contractors leaving (knowledge-loss risk):** " + "; ".join(items))
         L += ["", "**Recommended actions**", "", *[f"1. {a}" for a in p["actions"]], ""]
     L += ["## Model Assumptions", "", *[f"- {a}" for a in cfg.assumptions()], ""]
