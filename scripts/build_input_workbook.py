@@ -1,4 +1,4 @@
-"""Build templates/meskhenet_inputs.xlsx, the blank input template (with its locked Example tab).
+"""Build templates/meskhenet_inputs.xlsx, the blank input template.
 
 Run from the project folder:
     python scripts/build_input_workbook.py

@@ -1,175 +1,149 @@
 """The input workbook: the blank template clients fill in, and a filled-in example.
 
-Both come from one builder so they always match what the engine reads:
-    blank_template()            -> bytes   Instructions + locked Example tab + three empty tabs
-    example_workbook(today)     -> bytes   the same, with the example data in the three real tabs
+Both come from one builder, and the tab names and headers come from forecast_engine, so they always match
+what the loader reads:
+    blank_template()            -> bytes   Settings, Products, Team, Sprints and an optional Advanced tab
+    example_workbook(today)     -> bytes   the same, filled in with the demo's Sample Business data
 
-The example company uses product IDs starting with "EX-" (fe.EXAMPLE_ID_PREFIX), so an upload of it is
-recognised: the brief says it's example data, and on a free trial it doesn't use up an upload.
-Its dates are set relative to `today`, so the example always shows one Critical / Late product, one
-Warning / At-risk product and one Healthy / On-track product, whenever it's downloaded.
+The example's dates are the demo's, moved so its forecast date is `today`. Only the gaps between dates matter to
+the forecast, so it always shows one Critical / Late product, one Warning / At-risk product and two Healthy ones.
+An upload whose company name is still "Sample Business" is recognized as the example: the brief says so, and on a
+free trial it doesn't use up an upload.
 """
 
 from __future__ import annotations
 
-import calendar
+import csv
 import io
-import math
-from datetime import date, timedelta
+from datetime import date
 
 from openpyxl import Workbook
 from openpyxl.comments import Comment
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 import forecast_engine as fe
 
-LAST_ROW = 1000  # validation and formats cover rows 2..LAST_ROW
+LAST_ROW = 500          # dropdowns, checks and date formats cover rows 2..LAST_ROW
+DATE_FORMAT = "yyyy-mm-dd"
+H = fe.TEMPLATE_HEADERS
+ADVANCED = fe.TEMPLATE_ADVANCED
 
-TABLES = {
-    "budgets": fe.BUDGET_COLUMNS + fe.OPTIONAL_BUDGET_COLUMNS,
-    "roster_allocations": fe.ROSTER_COLUMNS,
-    "delivery_metrics": fe.METRICS_COLUMNS,
-}
-DATE_COLS = {"period_start", "period_end", "contract_end_date", "target_release_date"}
-PCT_COLS = {"allocation_pct", "carryover_pct", "rework_pct"}
-TEXT_COLS = {"product_id", "member_id", "last_synced_utc"}
-NON_NEGATIVE_COLS = {
-    "total_annual_budget", "remaining_budget", "remaining_backlog_points", "blended_hourly_rate",
-    "weekly_hours", "sprint_length_weeks", "avg_velocity_points", "avg_throughput_items", "active_blockers",
-}
 HINTS = {
-    "product_id": "Short ID you choose, e.g. PROD-ALPHA. Use the exact same ID on every tab.",
-    "remaining_budget": "Money left on your as-of date.",
-    "remaining_backlog_points": "Points still to deliver, in the team's velocity scale.",
-    "target_release_note": "Optional. The release this budget must land, e.g. 'Q1 Enrollment Release'.",
-    "target_release_date": "Optional. When the work is due, e.g. 2027-02-15. Leave blank if there's no date.",
-    "deadline_type": "Optional. Hard = contract, regulatory or customer commitment. Soft = internal target.",
-    "member_id": "Any stable ID, e.g. EMP-01. The only identifier used in reports.",
-    "name": "Any label is fine, e.g. 'Contractor Dev 1'. Real names aren't needed.",
-    "employment_type": "FTE, Contractor or Vendor.",
-    "allocation_pct": "Share of this person's time on this product: 0-100. Type 50 for 50%.",
-    "blended_hourly_rate": "Loaded hourly cost (FTE) or bill rate (contractor). Role-band averages are fine.",
-    "weekly_hours": "Usually 40. Leave blank to use 40.",
-    "contract_end_date": "Required for contractors and vendors. Leave blank for FTEs.",
-    "sprint_length_weeks": "e.g. 2. Leave blank to use 2.",
-    "avg_velocity_points": "Average points COMMITTED at sprint start (Jira: Commitment; Azure DevOps: Planned).",
-    "carryover_pct": "(committed - completed) / committed x 100. Type 32 for 32%.",
-    "rework_pct": "Share of completed points spent redoing done work. Type 18 for 18%.",
-    "active_blockers": "Items blocked or impeded right now.",
-    "last_synced_utc": "When you pulled these numbers, e.g. 2026-11-21T15:00:00Z.",
+    "Products": {
+        "product_name": "One row per product. Use any name you like; the other tabs pick from this list.",
+        "total_annual_budget": "The full budget for the year.",
+        "remaining_budget": "What's left on the date in Settings.",
+        "remaining_backlog_points": "Points still to deliver, in the same scale the team uses for its sprints.",
+        "target_release_date": "When the work is due, e.g. 2027-03-31. Leave blank if there's no date.",
+    },
+    "Team": {
+        "name": "Any label, e.g. Dev 1. No real names needed. Same label = same person.",
+        "role": "e.g. Backend Engineer, QA Engineer, Product Owner.",
+        "employment_type": "Choose Employee or Contractor.",
+        "product_name": "Choose from your Products tab.",
+        "allocation_pct": "Share of this person's time on this product. Type 50 for 50%.",
+        "blended_hourly_rate": "Loaded hourly cost for employees, bill rate for contractors. Averages by role are fine.",
+        "contract_end_date": "Contractors only, e.g. 2027-03-12.",
+    },
+    "Sprints": {
+        "product_name": "Choose from your Products tab.",
+        "avg_velocity_points": "Average points planned at the START of a sprint, not points completed. "
+                               "Jira: Commitment. Azure DevOps: Planned.",
+        "carryover_pct": "Share of planned points not finished by the end of the sprint. Type 32 for 32%.",
+        "rework_pct": "Share of finished points spent fixing or redoing work already marked done. Type 18 for 18%.",
+    },
+    ADVANCED: {
+        "product_name": "Choose from your Products tab.",
+        "deadline_type": "Hard = a contract, regulatory or customer promise. Soft = an internal target.",
+        "active_blockers": "Items blocked right now.",
+        "avg_throughput_items": "Average number of items finished per sprint.",
+        "period_start": "First day of the budget period, e.g. 2027-01-01.",
+        "target_release_note": "The release this budget pays for.",
+    },
 }
-INSTRUCTIONS = [
-    ("Meskhenet AI: input workbook", True),
-    ("", False),
-    ("See the 'Example' tab for a filled-in workbook you can copy. It's locked so you can't type over it by accident.", False),
-    ("", False),
-    ("1. Fill in the three tabs: budgets, roster_allocations and delivery_metrics.", False),
-    ("2. Keep the header rows exactly as they are. Extra columns are ignored.", False),
-    ("3. Pull every number as of one date, ideally today.", False),
-    ("4. budgets and delivery_metrics: one row per product. roster_allocations: one row per person per "
-     "product (a 50/50 split is two rows with the same member_id).", False),
-    ("5. Use the same product_id on every tab.", False),
-    ("6. Percentages: type plain numbers, e.g. 32 for 32%. Don't type the % sign.", False),
-    ("7. Dates: YYYY-MM-DD, e.g. 2026-12-18.", False),
-    ("8. Velocity means points COMMITTED at sprint start, not points completed.", False),
-    ("9. Optional: target_release_date (when the work is due) and deadline_type (Hard or Soft) let Meskhenet AI "
-     "tell you whether each product will finish on time.", False),
-    ("10. No real names needed: put a label like 'Contractor Dev 1' in the name column.", False),
-    ("11. Save the file and upload it on your Meskhenet AI page. Your brief appears in about a minute.", False),
-    ("", False),
-    ("Hover over a column header for a short hint. Blank or unreadable cells are listed in your brief, never guessed.", False),
+SETTING_HELP = {
+    "company": "Your company's name.",
+    "as_of": "The day your numbers are from. Pull every number as of this date.",
+    "period_end": "Last day of the budget period, e.g. 2027-03-31.",
+    "weekly_hours": "Usually 40. Applies to everyone.",
+    "sprint_length_weeks": "Usually 2. Applies to every team.",
+}
+HOW_TO = [
+    "How to fill this in",
+    "1. Answer the five settings above.",
+    "2. Products: one row per product.",
+    "3. Team: one row per person per product. Someone split 50/50 gets two rows with the same label.",
+    "4. Sprints: one row per product, averages from your last 3 to 6 sprints.",
+    "5. Save the file and upload it. Anything missing is listed in plain words, never guessed.",
+    "The Advanced tab is optional. Hover over a column header for a short hint.",
 ]
+DATE_COLS = {"target_release_date", "contract_end_date", "period_start"}
+PCT_COLS = {"allocation_pct", "carryover_pct", "rework_pct"}
+NUMBER_COLS = {"total_annual_budget", "remaining_budget", "remaining_backlog_points", "blended_hourly_rate",
+               "avg_velocity_points", "active_blockers", "avg_throughput_items"}
+MONEY_COLS = {"total_annual_budget", "remaining_budget"}
 
 HEADER_FONT = Font(bold=True)
-HEADER_FILL = PatternFill("solid", fgColor="DCE6F2")
-EXAMPLE_FILL = PatternFill("solid", fgColor="F2F2F2")
-NOTE_FONT = Font(italic=True, color="555555")
+HEADER_FILL = PatternFill("solid", fgColor="F1EEE6")
+INPUT_FILL = PatternFill("solid", fgColor="FFFBEB")
+HELP_FONT = Font(color="5A6270")
+LINE = Border(bottom=Side(style="thin", color="D6D2C6"))
 
 
 # --------------------------------------------------------------------------------------
-# Example data (dates relative to `today`)
+# Example data: the demo's, with every date moved by the same number of days
 # --------------------------------------------------------------------------------------
-def _month_end(d: date) -> date:
-    return date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
-
-
 def example_tables(today: date) -> dict[str, list[list]]:
-    """Rows for the three tabs, plus a note per row (last item), for the example company."""
-    pe = _month_end(today + timedelta(days=70))                 # budget period end, 10-14 weeks out
-    weeks_pe = (pe - today).days / 7
-    sprints_to = lambda d: (d - today).days / 14               # noqa: E731  (2-week sprints)
-    nv = lambda v, c, r: v * (1 - c / 100) * (1 - r / 100)      # noqa: E731
+    def rows(name: str) -> list[dict]:
+        with open(fe.DEFAULT_DATA_DIR / name, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
 
-    burn = {"EX-PORTAL": 120 * 40 + 140 * 40 + 0.5 * 100 * 40,  # matches the roster below
-            "EX-BILLING": 115 * 40 + 95 * 40,
-            "EX-REPORTS": 0.5 * 100 * 40 + 110 * 40}
-    remaining = {"EX-PORTAL": round(burn["EX-PORTAL"] * weeks_pe * 0.80, -3),     # Critical
-                 "EX-BILLING": round(burn["EX-BILLING"] * weeks_pe * 1.12, -3),   # Warning
-                 "EX-REPORTS": round(burn["EX-REPORTS"] * weeks_pe * 1.60, -3)}   # Healthy
-    due = {"EX-PORTAL": pe, "EX-BILLING": pe + timedelta(days=14), "EX-REPORTS": pe + timedelta(days=42)}
-    metrics = {"EX-PORTAL": (36, 28, 15), "EX-BILLING": (30, 24, 12), "EX-REPORTS": (24, 10, 5)}
-    backlog = {  # Late by ~30%; on time by ~5% but late if work slips; comfortably on time
-        "EX-PORTAL": math.ceil(nv(*metrics["EX-PORTAL"]) * sprints_to(due["EX-PORTAL"]) * 1.30),
-        "EX-BILLING": math.floor(nv(*metrics["EX-BILLING"]) * sprints_to(due["EX-BILLING"]) * 0.955),
-        "EX-REPORTS": math.floor(nv(*metrics["EX-REPORTS"]) * sprints_to(due["EX-REPORTS"]) * 0.70),
+    budgets, roster, metrics = (rows(fe.CsvSource.FILES[k]) for k in ("budgets", "roster", "delivery_metrics"))
+    shift = today - date.fromisoformat(metrics[0]["last_synced_utc"][:10])
+    moved = lambda text: date.fromisoformat(text) + shift if text else None       # noqa: E731
+    name = {b["product_id"]: b["product_name"] for b in budgets}
+    num = lambda x: float(x) if "." in x else int(x)                              # noqa: E731
+    return {
+        "Settings": [fe.EXAMPLE_COMPANY, today, moved(budgets[0]["period_end"]), num(roster[0]["weekly_hours"]),
+                     num(metrics[0]["sprint_length_weeks"])],
+        "Products": [[b["product_name"], num(b["total_annual_budget"]), num(b["remaining_budget"]),
+                      num(b["remaining_backlog_points"]), moved(b["target_release_date"])] for b in budgets],
+        "Team": [[r["name"], r["role"], "Contractor" if r["employment_type"] == "Contractor" else "Employee",
+                  name[r["product_id"]], num(r["allocation_pct"]), num(r["blended_hourly_rate"]),
+                  moved(r["contract_end_date"])] for r in roster],
+        "Sprints": [[name[m["product_id"]], num(m["avg_velocity_points"]), num(m["carryover_pct"]), num(m["rework_pct"])]
+                    for m in metrics],
+        ADVANCED: [[name[m["product_id"]], None, num(m["active_blockers"]), num(m["avg_throughput_items"]), None, None]
+                   for m in metrics],
     }
-    start = pe - timedelta(days=364)
-    synced = f"{today.isoformat()}T15:00:00Z"
-    names = {"EX-PORTAL": "Customer Portal", "EX-BILLING": "Billing Service", "EX-REPORTS": "Reporting"}
-    notes = {"EX-PORTAL": "Hard deadline: promised to a customer.",
-             "EX-BILLING": "Soft deadline: an internal target.",
-             "EX-REPORTS": "target_release_note is optional free text."}
-    releases = {"EX-PORTAL": "Self-service sign-up", "EX-BILLING": "Invoice automation", "EX-REPORTS": "Exec dashboards"}
-    kinds = {"EX-PORTAL": "Hard", "EX-BILLING": "Soft", "EX-REPORTS": "Soft"}
-    budgets = [[pid, names[pid], start, pe, remaining[pid] * 4, remaining[pid], backlog[pid], releases[pid],
-                due[pid], kinds[pid], notes[pid]] for pid in names]
-    roster = [
-        ["EX-01", "FTE Engineer 1", "Tech Lead", "FTE", "EX-PORTAL", 100, 120, 40, None,
-         "FTEs: leave contract_end_date blank."],
-        ["EX-02", "Contractor Dev 1", "Full-Stack Engineer", "Contractor", "EX-PORTAL", 100, 140, 40,
-         today + timedelta(days=28), "Contractors need a contract_end_date."],
-        ["EX-03", "FTE Product Owner 1", "Product Owner", "FTE", "EX-PORTAL", 50, 100, 40, None,
-         "50/50 split = two rows with the same member_id ..."],
-        ["EX-03", "FTE Product Owner 1", "Product Owner", "FTE", "EX-REPORTS", 50, 100, 40, None,
-         "... one row per product."],
-        ["EX-04", "FTE Engineer 2", "Backend Engineer", "FTE", "EX-BILLING", 100, 115, 40, None,
-         "Rates: role-band averages are fine."],
-        ["EX-05", "Contractor QA 1", "QA Engineer", "Contractor", "EX-BILLING", 100, 95, 40,
-         pe + timedelta(days=120), "Name column: any label, no real names."],
-        ["EX-06", "FTE Engineer 3", "Data Engineer", "FTE", "EX-REPORTS", 100, 110, 40, None, ""],
-    ]
-    metric_rows = []
-    m_notes = {"EX-PORTAL": "Velocity = points COMMITTED at sprint start. 28 means 28% (no % sign).",
-               "EX-BILLING": "Same last 3-6 sprints for every number in a row.",
-               "EX-REPORTS": "active_blockers: how many items are blocked right now."}
-    throughput = {"EX-PORTAL": 12, "EX-BILLING": 10, "EX-REPORTS": 9}
-    blockers = {"EX-PORTAL": 2, "EX-BILLING": 1, "EX-REPORTS": 0}
-    for pid, (v, c, r) in metrics.items():
-        metric_rows.append([pid, 2, v, throughput[pid], c, r, blockers[pid], synced, m_notes[pid]])
-    return {"budgets": budgets, "roster_allocations": roster, "delivery_metrics": metric_rows}
 
 
 # --------------------------------------------------------------------------------------
 # Builder
 # --------------------------------------------------------------------------------------
-def _add_validation(ws, col_letter: str, column: str) -> None:
-    cells = f"{col_letter}2:{col_letter}{LAST_ROW}"
+def _check(ws, cells: str, column: str) -> None:
+    """Dropdowns and simple checks for one column (or one Settings cell)."""
     if column == "employment_type":
-        dv = DataValidation(type="list", formula1='"FTE,Contractor,Vendor"', allow_blank=True)
-        dv.error, dv.errorTitle = "Choose FTE, Contractor or Vendor.", "Employment type"
+        dv = DataValidation(type="list", formula1='"Employee,Contractor"', allow_blank=True)
+        dv.error, dv.errorTitle = "Choose Employee or Contractor.", "Employee or contractor"
     elif column == "deadline_type":
         dv = DataValidation(type="list", formula1='"Hard,Soft"', allow_blank=True)
         dv.error, dv.errorTitle = "Choose Hard or Soft, or leave it blank.", "Deadline type"
+    elif column == "product_name" and ws.title != "Products":
+        dv = DataValidation(type="list", formula1=f"Products!$A$2:$A${LAST_ROW}", allow_blank=True)
+        dv.error, dv.errorTitle = "Choose a product from your Products tab. Add it there first.", "Product"
     elif column in PCT_COLS:
         dv = DataValidation(type="decimal", operator="between", formula1="0", formula2="100", allow_blank=True)
         dv.error, dv.errorTitle = "Enter a number from 0 to 100, e.g. 32 for 32%.", "Percentage"
-        dv.prompt, dv.promptTitle = "Type 32 for 32% (no % sign).", "Percentage"
-        dv.showInputMessage = True
-    elif column in NON_NEGATIVE_COLS:
+        dv.prompt, dv.promptTitle, dv.showInputMessage = "Type 32 for 32% (no % sign).", "Percentage", True
+    elif column in NUMBER_COLS or column in ("weekly_hours", "sprint_length_weeks"):
         dv = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0", allow_blank=True)
         dv.error, dv.errorTitle = "Enter a number of 0 or more.", "Number"
+    elif column in DATE_COLS or column in ("as_of", "period_end"):
+        dv = DataValidation(type="date", operator="greaterThan", formula1="36526", allow_blank=True)     # after 2000-01-01
+        dv.error, dv.errorTitle = "Enter a date, e.g. 2027-03-31.", "Date"
     else:
         return
     dv.showErrorMessage = True
@@ -177,87 +151,72 @@ def _add_validation(ws, col_letter: str, column: str) -> None:
     dv.add(cells)
 
 
-def _example_sheet(wb: Workbook, tables: dict[str, list[list]]) -> None:
-    ws = wb.create_sheet("Example")
-    ws.sheet_properties.tabColor = "A6A6A6"
-    ws["A1"] = "Example: a filled-in workbook. Look, don't type here."
-    ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = ("A made-up company with 3 products and 6 people. Copy the pattern into the three tabs to the right; "
-                "this tab is ignored when you upload.")
-    row = 4
-    widths: dict[int, int] = {}
-    for sheet, columns in TABLES.items():
-        ws.cell(row=row, column=1, value=f"Tab: {sheet}").font = Font(bold=True, size=12)
-        row += 1
-        for idx, column in enumerate(columns + ["note"], start=1):
-            c = ws.cell(row=row, column=idx, value=column)
-            c.font, c.fill = HEADER_FONT, HEADER_FILL
-            widths[idx] = max(widths.get(idx, 0), len(column) + 4)
-        row += 1
-        for values in tables[sheet]:
-            for idx, v in enumerate(values, start=1):
-                c = ws.cell(row=row, column=idx, value=v)
-                c.fill = EXAMPLE_FILL
-                if isinstance(v, date):
-                    c.number_format = "yyyy-mm-dd"
-                if idx == len(values):
-                    c.font = NOTE_FONT
-                widths[idx] = max(widths.get(idx, 0), min(len(str(v)) + 2, 60) if v is not None else 0)
-            row += 1
-        row += 1
-    for idx, w in widths.items():
-        ws.column_dimensions[get_column_letter(idx)].width = max(w, 12)
-    ws.protection.sheet = True               # read and copy, no typing over it
+def _settings_sheet(ws, answers: list) -> None:
+    for i, text in enumerate(("Setting", "Your answer", "What to enter"), start=1):
+        c = ws.cell(row=1, column=i, value=text)
+        c.font, c.fill = HEADER_FONT, HEADER_FILL
+    for r, ((key, label), answer) in enumerate(zip(fe.TEMPLATE_SETTINGS.items(), answers), start=2):
+        ws.cell(row=r, column=1, value=label).border = LINE
+        c = ws.cell(row=r, column=2, value=answer)
+        c.fill, c.border, c.alignment = INPUT_FILL, LINE, Alignment(horizontal="left")
+        if key in ("as_of", "period_end"):
+            c.number_format = DATE_FORMAT
+        _check(ws, f"B{r}", key)
+        h = ws.cell(row=r, column=3, value=SETTING_HELP[key])
+        h.font, h.border = HELP_FONT, LINE
+    for r, text in enumerate(HOW_TO, start=9):
+        ws.cell(row=r, column=1, value=text).font = HEADER_FONT if r == 9 else HELP_FONT
+    for letter, width in (("A", 26), ("B", 24), ("C", 62)):
+        ws.column_dimensions[letter].width = width
 
 
-def build(fill: dict[str, list[list]] | None = None, today: date | None = None) -> bytes:
-    """The workbook as bytes. `fill` puts rows (without their note) into the three real tabs."""
-    today = today or date.today()
+def _table_sheet(ws, tab: str, rows: list[list]) -> None:
+    ws.freeze_panes = "B2"
+    for i, (column, header) in enumerate(H[tab].items(), start=1):
+        letter = get_column_letter(i)
+        c = ws.cell(row=1, column=i, value=header)
+        c.font, c.fill = HEADER_FONT, HEADER_FILL
+        note = Comment(HINTS[tab][column], "Meskhenet AI")
+        note.width, note.height = 280, 90
+        c.comment = note
+        ws.column_dimensions[letter].width = max(len(header) + 4, 18)
+        _check(ws, f"{letter}2:{letter}{LAST_ROW}", column)
+        fmt = DATE_FORMAT if column in DATE_COLS else "#,##0" if column in MONEY_COLS else None
+        if fmt:
+            for r in range(2, max(60, len(rows) + 2)):
+                ws.cell(row=r, column=i).number_format = fmt
+            ws.column_dimensions[letter].number_format = fmt
+    for r, values in enumerate(rows, start=2):
+        for i, v in enumerate(values, start=1):
+            if v is not None:
+                ws.cell(row=r, column=i, value=v)
+
+
+def build(fill: dict[str, list] | None = None) -> bytes:
+    """The workbook as bytes; `fill` is example_tables() output, or None for the blank template."""
+    fill = fill or {}
+    d = fe.ForecastConfig()
     wb = Workbook()
-    info = wb.active
-    info.title = "Instructions"
-    for r, (text, bold) in enumerate(INSTRUCTIONS, start=1):
-        cell = info.cell(row=r, column=1, value=text)
-        cell.font = Font(bold=bold, size=14 if bold else 11)
-        cell.alignment = Alignment(wrap_text=True, vertical="top")
-    info.column_dimensions["A"].width = 110
-    _example_sheet(wb, example_tables(today))
-
-    for sheet, columns in TABLES.items():
-        ws = wb.create_sheet(sheet)
-        ws.freeze_panes = "A2"
-        for idx, column in enumerate(columns, start=1):
-            letter = get_column_letter(idx)
-            cell = ws.cell(row=1, column=idx, value=column)
-            cell.font, cell.fill = HEADER_FONT, HEADER_FILL
-            if column in HINTS:
-                cell.comment = Comment(HINTS[column], "Meskhenet AI")
-            dim = ws.column_dimensions[letter]
-            dim.width = max(len(column) + 4, 14)
-            if column in DATE_COLS:
-                dim.number_format = "yyyy-mm-dd"
-            elif column in TEXT_COLS:
-                dim.number_format = "@"
-            _add_validation(ws, letter, column)
-        for values in (fill or {}).get(sheet, []):
-            ws.append(values[: len(columns)])
-            for c in ws[ws.max_row]:
-                if isinstance(c.value, date):
-                    c.number_format = "yyyy-mm-dd"
-
+    ws = wb.active
+    ws.title = "Settings"
+    _settings_sheet(ws, fill.get("Settings", [None, None, None, int(d.default_weekly_hours), int(d.default_sprint_length_weeks)]))
+    for tab in ("Products", "Team", "Sprints", ADVANCED):
+        sheet = wb.create_sheet(tab)
+        _table_sheet(sheet, tab, fill.get(tab, []))
+        if tab == ADVANCED:
+            sheet.sheet_properties.tabColor = "A6A6A6"
     wb.properties.creator = "Meskhenet AI"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-def blank_template(today: date | None = None) -> bytes:
-    return build(None, today)
+def blank_template() -> bytes:
+    return build()
 
 
 def example_workbook(today: date | None = None) -> bytes:
-    today = today or date.today()
-    return build(example_tables(today), today)
+    return build(example_tables(today or date.today()))
 
 
 EXAMPLE_FILENAME = "meskhenet_example.xlsx"

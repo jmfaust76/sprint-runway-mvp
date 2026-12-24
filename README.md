@@ -11,7 +11,7 @@ Meskhenet AI joins agile delivery signals (velocity, carryover, rework, backlog)
 - **Risk flags:**
   - **False Velocity:** high carryover or rework hiding behind steady velocity.
   - **Context-Switching:** people split across products.
-  - **Contractor Roll-Off:** contracts ending before period end or inside the cliff buffer after it.
+  - **Contractor Roll-Off:** contracts ending before period end or inside the grace period after it.
 - **Recommended actions** for Product Owners and leadership, such as a bridge-funding amount, a decide-by date for contractor renewals, or a descoping target.
 
 ## Quick start
@@ -32,18 +32,18 @@ pip install -r requirements.txt
 streamlit run src/app.py
 ```
 
-The top bar has a **Client** picker (see [Client folders](#client-folders)), a **Scenario** button with the as-of date, cliff buffer, Slip multiplier, scenario assumptions and the **Honor Contract End Dates** toggle, and **Write reports**. The page is split into four tabs: **Overview** (the exec readout), **Products** (details and recommended actions), **Changes** (what moved since the last export, data notes, assumptions) and **Reports** (downloads). It works on desktop and phone screens. Edits to the input files are picked up the next time you interact with or reload the page.
+The page has three views. **Dashboard** answers the main questions on one page: headline, four numbers, money left by product, decisions needed, finish dates and an all-products table. **Products** has the details and recommended actions for each product. **How it works** explains the forecast and holds the what-if settings (forecast date, grace period, slip cost, contractor end dates), what changed since the last export, and the data notes. The top bar also has a **Client** picker (see [Client folders](#client-folders)) and **Write reports**. It works on desktop and phone screens, in light or dark. Edits to the input files are picked up the next time you interact with or reload the page.
 
 **Command line.** This writes a Markdown brief and a forecast CSV to `output/`:
 
 ```bash
-python src/forecast_engine.py --as-of-date 2026-11-21
+python src/forecast_engine.py --as-of-date 2026-12-24
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--as-of-date` | today | Date the inputs are valid on (`YYYY-MM-DD`) |
-| `--cliff-buffer-weeks` | `4` | Window after period end that still counts as Warning |
+| `--cliff-buffer-weeks` | `2` | Window after period end that still counts as Warning |
 | `--slip-multiplier` | `1.2` | Weekly burn multiplier in the Slip case |
 | `--honor-contract-end-dates` | off | Stop contractor burn after `contract_end_date` |
 | `--data-dir` | `data/` | A client folder (one `.xlsx` workbook or the three CSVs), or the `.xlsx` file itself |
@@ -51,15 +51,19 @@ python src/forecast_engine.py --as-of-date 2026-11-21
 
 ## Inputs
 
-Three tables, sent either as **one workbook with three tabs** (recommended) or as **three CSV files**:
+**One workbook with four short tabs** (recommended):
 
-| Table (tab or CSV) | Contains |
+| Tab | Contains |
 |---|---|
-| `budgets` | Budget period, total and remaining budget, remaining backlog points per product |
-| `roster_allocations` | Allocation %, blended hourly rate, weekly hours, employment type and contract end date per person per product |
-| `delivery_metrics` | Sprint length, committed velocity, carryover %, rework %, throughput, active blockers and last-synced time per product |
+| Settings | Company name, today's date, budget period end, hours per week, sprint length |
+| Products | Annual budget, money left, work left and due date per product |
+| Team | Role, employee or contractor, product, % of time, hourly rate and contract end per person |
+| Sprints | Points planned per sprint, % not finished and % redone per product |
+| Advanced (optional) | Deadline type, active blockers, items finished per sprint, period start, release note |
 
-Blank templates are in [`templates/`](templates/). The workbook, [`meskhenet_inputs.xlsx`](templates/meskhenet_inputs.xlsx), has drop-downs and number checks built in. The [fill-in guide](templates/FILL_IN_GUIDE.md) defines every column and explains how to pull the metrics from Jira or Azure DevOps.
+Products are matched by name, and member IDs are generated. The blank workbook is [`meskhenet_inputs.xlsx`](templates/meskhenet_inputs.xlsx), with drop-downs and number checks built in. The [fill-in guide](templates/FILL_IN_GUIDE.md) explains every column and how to pull the sprint numbers from Jira or Azure DevOps.
+
+**Also accepted:** the earlier workbook with `budgets`, `roster_allocations` and `delivery_metrics` tabs, or the same three tables as CSV files (blank ones are in [`templates/`](templates/)).
 
 ### Client folders
 
@@ -97,7 +101,7 @@ Keep each client's data in its own folder, **outside this repo**. Real budgets a
 - **Scope fit:** `affordable sprints × net velocity`, compared with the remaining backlog.
 - **Risk tier:**
   - 🔴 **Critical:** Base runs out before period end.
-  - 🟠 **Warning:** Slip runs out before period end, or Base runs out within the cliff buffer after it.
+  - 🟠 **Warning:** Slip runs out before period end, or Base runs out within the grace period after it (2 weeks by default).
   - 🟢 **Healthy:** otherwise.
   - ⚪ **Insufficient Data:** budget, roster or period end is missing.
 - **Flag thresholds:**
@@ -109,7 +113,7 @@ Every assumption in effect is printed in the dashboard and in the brief.
 
 ## Outputs
 
-- **Dashboard** (`src/app.py`): a portfolio verdict with headline numbers, a "What happens when" timeline of decisions and run-out dates, a card per product with a runway bar, a remaining-budget chart (Base vs. Slip), FTE vs. contractor burn, product details with recommended actions, a per-product numbers table, and a "What changed" summary against the last export.
+- **Dashboard** (`src/app.py`): the three views described above.
 - **`output/runway_and_risk_report.md`:** an executive brief.
 - **`output/team_runway_forecast.csv`:** a machine-readable table with one row per product per scenario.
 
@@ -117,7 +121,7 @@ Exports identify people **only by `member_id`**. Names appear only in the local 
 
 ## Executive summary written by Claude (optional)
 
-The Overview tab can show a short plain-English summary written by Claude, and the brief includes it once written.
+The Dashboard can show a short plain-English summary written by Claude, and the brief includes it once written.
 
 - **Turn it on:** copy `.env.example` to `.env`, paste your key from [console.anthropic.com](https://console.anthropic.com) after `ANTHROPIC_API_KEY=`, and restart the dashboard. Git ignores `.env`; never commit or share the key.
 - **What is sent:** only computed forecast results (product names, dollar amounts, dates, percentages, risk tiers and contractor member IDs). Never personal names, hourly rates or roster rows.
@@ -139,7 +143,7 @@ The tests cover the burn math, scenarios, risk tiers, contractor roll-off, expor
 - **No timesheets.** Burn comes from allocations and rates.
 - **No invented numbers.** Missing or invalid inputs are listed as data issues, never quietly filled in. The two documented defaults (40 h/week, 2-week sprints) are flagged whenever they're used.
 - **No personal names in exports.**
-- **The sample data is fictional:** a four-product portfolio with synthetic labels such as `Contractor Dev 1`.
+- **The sample data is fictional:** a four-product portfolio with synthetic labels such as `Dev 1`.
 
 ## Project layout
 
@@ -148,12 +152,14 @@ src/
   forecast_engine.py   # loaders, validation, forecasting math, exporters, CLI
   app.py               # Streamlit dashboard: controls, caching and layout
   ui.py                # dashboard look: CSS, HTML pieces and the Plotly runway chart
+  workbook.py          # builds the blank template and the filled-in example
+  portal.py            # sign-in, uploads and trials
   ai_summary.py        # Claude-written executive summary and its number check
 .streamlit/config.toml # theme (Apple SF Pro font, colors)
 data/                  # fictional sample inputs
 templates/             # blank input workbook and CSVs + fill-in guide
 scripts/
-  build_input_workbook.py   # regenerates templates/meskhenet_inputs.xlsx from the engine's columns
+  build_input_workbook.py   # regenerates templates/meskhenet_inputs.xlsx from src/workbook.py
   write_demo_summary.py     # writes the demo's Claude summary for the sample data
 tests/                 # pytest suite
 output/                # generated briefs and forecasts for the sample data (gitignored)

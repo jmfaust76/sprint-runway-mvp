@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import forecast_engine as fe  # noqa: E402
 
-AS_OF = date(2026, 11, 21)
+AS_OF = date(2026, 12, 24)
 
 
 @pytest.fixture(scope="session")

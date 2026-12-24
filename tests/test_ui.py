@@ -5,89 +5,128 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pandas as pd
+import pytest
 
 import forecast_engine as fe
 import ui
+from conftest import AS_OF
 
-AS_OF = date(2026, 11, 21)
+CHART_END = date(2027, 4, 21)
 
 
-def test_every_panel_renders_for_the_sample(result):
+def everything(P, K, as_of=AS_OF) -> str:
+    return "".join([ui.status_line("Sample Business (example data)", as_of, P), ui.hero(P, K, as_of), ui.kpi_cards(P, K),
+                    ui.chart_head(), ui.decisions_card(P, as_of), ui.finish_timeline(P, as_of, ui.product_colors(P)),
+                    ui.products_table(P, K), ui.cta(), *[ui.product_facts(p) for _, p in P.iterrows()]])
+
+
+def test_top_of_the_dashboard_says_what_the_plan_says(result):
     P, K = result.products, result.kpis
-    colors = ui.product_colors(P)
-    html = "".join([
-        ui.verdict_panel(P, K, AS_OF, colors),
-        ui.timeline_panel(P, AS_OF, date(2027, 1, 28)),
-        ui.status_summary(P),
-        ui.product_cards(P, AS_OF, 4),
-        ui.burn_panel(P, K),
-        ui.info_strip(AS_OF, P, None),
-    ])
-    assert "2 of 4 products may run out of money before Dec 31." in html
-    assert "Decide by Dec 1." in html and "Bridge needed: $2,857" in html
-    assert "3 GAMMA contractors leave by Dec 18." in html
-    assert "<svg" not in html          # st.html strips raw SVG; icons must be <img> data URIs
+    html = everything(P, K)
+    for text in ("Sample Business (example data)", "As of Dec 24, 2026", "Budget period: Q1 2027, ends Mar 31", "4 products",
+                 "2 of 4 products may run out of money before Mar 31.",
+                 "Product 1 runs out first, on Mar 16, and would finish its work after its Mar 31 due date. "
+                 "The first decision is due Feb 26.",
+                 "$1,095,000", "$63,700", "43% on contractors", "1 critical, 1 warning", "24 pts",
+                 "of 530 left; 71 if work slips", "1 late, 1 at risk"):
+        assert text in html, text
+    assert "<svg" not in html          # st.html strips raw SVG; drawings must be <img> data URIs
+
+
+def test_dashboard_copy_is_plain_words_without_codes_or_long_dashes(result):
+    html = everything(result.products, result.kpis)
+    for word in ("EMP-", "PROD-", "\u2014", "\u2013", "Base case", "Slip case", "Deplet", "deplet", "Cliff", "cliff", "Burn", "burn ",
+                 "False Velocity"):
+        assert word not in html, word
+
+
+def test_decisions_are_dated_soonest_first(result):
+    html = ui.decisions_card(result.products, AS_OF)
+    lines = ["Product 1: renew, convert or release 3 contractors", "Product 1: cut about 25 points or move its Mar 31 due date",
+             "Product 1: approve $26,529 to reach Mar 31, or plan a wind-down", "Product 2: renew, convert or release 3 contractors",
+             "Product 2: set aside $34,303 in case work slips", "Products 3 and 4: keep or move the $222,414 left over"]
+    places = [html.index(x) for x in lines]
+    assert places == sorted(places)
+    assert "Overdue" not in html and "Overdue" in ui.decisions_card(result.products, date(2027, 2, 27))
+
+
+def test_finish_sentences(products):
+    assert [ui.finish_sentence(products.loc[f"PROD-{i}"]) for i in (1, 2, 3, 4)] == [
+        "Late: done Apr 9, 9 days after its Mar 31 due date. May 1 if work slips.",
+        "At risk: done Mar 20, on time. Apr 3 (late) if work slips.",
+        "On track: done Feb 17, 26 days before its Mar 15 due date.",
+        "On track: done Feb 9, 17 days before its Feb 26 due date."]
+    p = products.loc["PROD-1"].copy()
+    p["target_release_date"], p["schedule_status"] = None, "No due date"
+    assert ui.finish_sentence(p) == "No due date: done Apr 9 at today\u2019s pace, May 1 if work slips."
+    p["base_completion_date"] = None
+    assert "Can\u2019t estimate" in ui.finish_sentence(p)
+
+
+def test_timeline_shows_run_out_only_for_products_at_risk(result):
+    html = ui.finish_timeline(result.products, AS_OF, ui.product_colors(result.products))
+    assert "money runs out Mar 16" in html and "money runs out Apr 6" in html
+    assert html.count("money runs out") == 2
+
+
+def test_products_table_rows_and_totals(result):
+    html = ui.products_table(result.products, result.kpis)
+    for text in ("(May 1 if slips)", "(Apr 3 if slips)", "3 by Mar 19", "None before Mar 31", "5 people", "2 due dates at risk",
+                 "On track", 'href="#product-0"'):
+        assert text in html, text
 
 
 def test_input_text_is_escaped(result):
     P = result.products.copy()
-    P.loc[0, "product_name"] = "<script>alert(1)</script>"
-    html = ui.product_cards(P, AS_OF, 4)
+    P.loc[0, "display_name"] = "<script>alert(1)</script>"
+    html = everything(P, result.kpis)
     assert "<script>" not in html and "&lt;script&gt;" in html
-
-
-def test_meter_marks_days_short_of_period_end(result):
-    row = {pid: p for pid, p in zip(result.products["product_id"], (p for _, p in result.products.iterrows()))}
-    assert ui.CRIT in ui.meter(row["PROD-GAMMA"], AS_OF, 4)      # runs out 2 days before Dec 31
-    assert ui.CRIT not in ui.meter(row["PROD-BETA"], AS_OF, 4)
 
 
 def test_missing_data_product_renders_without_errors(result):
     P = result.products.copy()
     i = P.index[-1]
-    for col in ("base_depletion_date", "slip_depletion_date", "period_end"):
+    for col in ("base_depletion_date", "slip_depletion_date", "period_end", "base_completion_date", "slip_completion_date",
+                "target_release_date"):
         P.at[i, col] = None
     for col in ("remaining_budget", "base_gap_at_period_end", "slip_gap_at_period_end", "base_deliverable_points",
-                "contractor_share_pct"):
+                "contractor_share_pct", "remaining_backlog_points"):
         P.at[i, col] = float("nan")
-    P.at[i, "risk_tier"] = "Insufficient Data"
-    P.at[i, "risk_reason"] = "Budget, burn or period_end missing — risk cannot be assessed."
-    html = ui.product_cards(P, AS_OF, 4) + ui.status_summary(P) + ui.verdict_panel(P, result.kpis, AS_OF, ui.product_colors(P))
-    assert "Not enough data" in html and "No data" in html
+    P.at[i, "risk_tier"], P.at[i, "schedule_status"] = "Insufficient Data", "No due date"
+    html = everything(P, result.kpis)
+    assert "No data" in html and "Not known" in html and "None set" in html and "nan" not in html.lower()
 
 
-def test_runway_chart_names_products_and_stops_at_run_out(result, bundle):
-    end = date(2027, 1, 28)
-    traj = fe.budget_trajectories(bundle, result, end)
-    fig = ui.runway_figure(traj, result.products, ui.product_colors(result.products), AS_OF, end, 4, True)
-    names = {t.name for t in fig.data if t.name}
-    assert {"GAMMA", "ALPHA", "BETA", "DELTA", "GAMMA if work slips"} <= names
-    gamma = next(t for t in fig.data if t.name == "GAMMA")
-    assert pd.Timestamp(gamma.x[-1]).date() == date(2026, 12, 29) and gamma.y[-1] == 0
+def test_no_due_dates_at_all_is_said_plainly(result):
+    P, K = result.products.copy(), {**result.kpis, "products_with_due_date": 0, "products_late": 0, "products_schedule_at_risk": 0}
+    P["target_release_date"], P["schedule_status"] = None, "No due date"
+    html = everything(P, K)
+    assert "Not set" in html and "Add due dates" in html
 
 
-def test_overdue_decisions_are_called_out(result):
-    late = AS_OF + timedelta(days=12)                   # after GAMMA's Dec 1 decision date
-    assert "overdue" in ui.timeline_panel(result.products, late, date(2027, 1, 28))
+def test_chart_stops_at_run_out_and_says_money(result, bundle):
+    traj = fe.budget_trajectories(bundle, result, CHART_END)
+    fig = ui.runway_figure(traj, result.products, ui.product_colors(result.products), AS_OF, CHART_END, 2)
+    assert {t.name for t in fig.data if t.name} == {"Product 1", "Product 2", "Product 3", "Product 4"}      # today's pace only
+    p1 = next(t for t in fig.data if t.name == "Product 1")
+    assert pd.Timestamp(p1.x[-1]).date() == date(2027, 3, 16) and p1.y[-1] == 0
+    notes = " ".join(a.text for a in fig.layout.annotations)
+    assert "Money runs out Mar 16" in notes and "Runs out Apr 6" in notes and "Mar 31 budget ends" in notes
+    assert "2-week" in notes and "Due" not in notes
 
 
-def test_leadership_view_is_plain_and_grounded(result):
-    P, K = result.products, result.kpis
-    html = ui.leadership_top(P, K, AS_OF) + ui.decisions_panel(P, AS_OF) + ui.product_rows(P)
-    assert "2 of 4 products may run out of money before Dec 31." in html
-    assert "By Dec 1" in html and "Renew, convert or release 3 contractors on GAMMA" in html
-    assert "Approve $2,857 to keep GAMMA running" in html
-    assert "Set aside $7,486 for ALPHA in case work slips." in html
-    assert "Runs out 2 days before Dec 31. Needs $2,857 more" in html
-    assert "On track, with $195,143 left at Dec 31." in html
-    assert "<svg" not in html
+@pytest.mark.parametrize("start, end, label", [
+    (date(2027, 1, 1), date(2027, 3, 31), "Q1 2027"), (date(2026, 10, 1), date(2026, 12, 31), "Q4 2026"),
+    (date(2027, 1, 1), date(2027, 6, 30), ""), (None, date(2027, 3, 31), ""), (date(2027, 2, 1), date(2027, 4, 30), "")])
+def test_quarter_is_named_only_for_a_real_quarter(start, end, label):
+    assert ui._quarter(start, end) == label
 
 
-def test_decisions_come_soonest_first_and_flag_overdue(result):
-    decs = ui.decisions(result.products, AS_OF)
-    dates = [d for d, _ in decs if d is not None]
-    assert dates == sorted(dates) and dates[0] == date(2026, 12, 1)
-    assert "Overdue" in ui.decisions_panel(result.products, date(2026, 12, 10))
+def test_one_far_off_finish_does_not_squash_the_timeline(result):
+    P = result.products.copy()
+    P.at[0, "slip_completion_date"] = AS_OF + timedelta(days=4000)
+    html = ui.finish_timeline(P, AS_OF, ui.product_colors(P))
+    assert "2037" not in html and html.count("width: 1px") <= 4 * 8
 
 
 def test_light_is_the_default_theme_and_dark_swaps_every_token():
@@ -98,7 +137,7 @@ def test_light_is_the_default_theme_and_dark_swaps_every_token():
         assert ui.use_theme("dark") == "dark"
         dark = ui.css()
         assert "#0E1014" in dark and "#F7F6F2" not in dark and ui.INK == "#F5F3EE"
-        assert ui.TIER_COLOR["Insufficient Data"] == ui.NODATA
+        assert set(ui.PALETTES["light"]) == set(ui.PALETTES["dark"])
     finally:
         ui.use_theme("light")
 

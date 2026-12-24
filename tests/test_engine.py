@@ -9,7 +9,7 @@ import pytest
 
 import forecast_engine as fe
 
-PE = date(2026, 12, 31)
+PE = date(2027, 3, 31)
 
 
 # ---------------------------------------------------------------- burn (no timesheets)
@@ -32,7 +32,7 @@ def test_product_burn_splits_into_fte_and_contractor(products):
 # ---------------------------------------------------------------- sample forecast (golden values)
 def test_sample_portfolio_kpis(result):
     k = result.kpis
-    assert k["total_remaining_budget"] == 705_000
+    assert k["total_remaining_budget"] == 1_095_000
     assert k["portfolio_weekly_burn"] == 63_700
     assert k["portfolio_fte_weekly_burn"] == 36_100
     assert k["portfolio_contractor_weekly_burn"] == 27_600
@@ -40,10 +40,10 @@ def test_sample_portfolio_kpis(result):
 
 
 @pytest.mark.parametrize("pid, tier, base, slip", [
-    ("PROD-GAMMA", "Critical", date(2026, 12, 29), date(2026, 12, 23)),
-    ("PROD-ALPHA", "Warning", date(2027, 1, 5), date(2026, 12, 28)),
-    ("PROD-BETA", "Healthy", date(2027, 3, 8), date(2027, 2, 18)),
-    ("PROD-DELTA", "Healthy", date(2027, 3, 18), date(2027, 2, 27)),
+    ("PROD-1", "Critical", date(2027, 3, 16), date(2027, 3, 3)),
+    ("PROD-2", "Warning", date(2027, 4, 6), date(2027, 3, 20)),
+    ("PROD-3", "Healthy", date(2027, 5, 19), date(2027, 4, 24)),
+    ("PROD-4", "Healthy", date(2027, 5, 16), date(2027, 4, 22)),
 ])
 def test_sample_product_tiers_and_depletion(products, pid, tier, base, slip):
     p = products.loc[pid]
@@ -57,6 +57,59 @@ def test_products_are_sorted_riskiest_first(result):
     assert ranks == sorted(ranks)
 
 
+@pytest.mark.parametrize("pid, gap, slip_gap, done, slip_done, schedule", [      # the approved plan's fixture table
+    ("PROD-1", -26_529, -62_834, date(2027, 4, 9), date(2027, 5, 1), "Late"),
+    ("PROD-2", 16_414, -34_303, date(2027, 3, 20), date(2027, 4, 3), "At risk"),
+    ("PROD-3", 141_471, None, date(2027, 2, 17), date(2027, 2, 19), "On track"),
+    ("PROD-4", 80_943, None, date(2027, 2, 9), date(2027, 2, 11), "On track"),
+])
+def test_sample_gaps_and_finish_dates(products, pid, gap, slip_gap, done, slip_done, schedule):
+    p = products.loc[pid]
+    assert round(p["base_gap_at_period_end"]) == gap
+    if slip_gap is not None:
+        assert round(p["slip_gap_at_period_end"]) == slip_gap
+    assert (p["base_completion_date"], p["slip_completion_date"]) == (done, slip_done)
+    assert p["schedule_status"] == schedule
+
+
+def test_sample_points_and_due_dates(result, products):
+    k = result.kpis
+    assert (round(k["unfunded_backlog_points"]), round(k["slip_unfunded_backlog_points"])) == (24, 71)
+    assert (k["products_late"], k["products_schedule_at_risk"]) == (1, 1)
+    assert round(products.loc["PROD-1", "points_to_cut_for_due_date"]) == 25
+    assert result.products["display_name"].tolist() == ["Product 1", "Product 2", "Product 3", "Product 4"]
+
+
+# ---------------------------------------------------------------- one rule for decision dates
+def test_sample_decisions_follow_the_one_rule(result):
+    got = [(d.due, d.kind, d.names, d.amount and round(d.amount), d.points and round(d.points))
+           for d in fe.leadership_decisions(result.products, result.config.as_of_date)]
+    assert got == [
+        (date(2027, 2, 26), "contractors", ("Product 1",), None, None),
+        (date(2027, 2, 26), "scope", ("Product 1",), None, 25),
+        (date(2027, 3, 3), "bridge", ("Product 1",), 26_529, None),
+        (date(2027, 3, 5), "contractors", ("Product 2",), None, None),
+        (date(2027, 3, 20), "contingency", ("Product 2",), 34_303, None),
+        (date(2027, 3, 31), "surplus", ("Product 3", "Product 4"), 222_414, None),
+    ]
+
+
+def test_brief_and_actions_use_the_same_decision_dates(result, bundle, products):
+    md = fe.render_markdown_report(result, bundle)
+    for line in ("**Feb 26:** Product 1: renew, convert or release 3 contractors",
+                 "**Feb 26:** Product 1: cut about 25 points or move its Mar 31 due date",
+                 "**Mar 3:** Product 1: approve $26,529 to reach Mar 31, or plan a wind-down",
+                 "**Mar 31:** Products 3 and 4: keep or move the $222,414 left over"):
+        assert line in md
+    acts = " ".join(products.loc["PROD-1", "actions"])
+    assert "by Mar 3, approve at least $26,529" in acts and "by Feb 26, cut about 25" in acts
+
+
+def test_two_products_with_one_name_stay_distinguishable():
+    b = pd.DataFrame({"product_id": ["A", "B", "C"], "product_name": ["Portal", "portal", ""]})
+    assert fe.display_names(b) == {"A": "Portal (A)", "B": "portal (B)", "C": "C"}
+
+
 # ---------------------------------------------------------------- scenarios
 def test_slip_never_outlasts_base_and_optimistic_burns_like_base(products):
     for _, p in products.iterrows():
@@ -68,16 +121,16 @@ def test_slip_multiplier_raises_weekly_burn(bundle, cfg, tmp_path):
     hot = fe.ForecastConfig(as_of_date=cfg.as_of_date, slip_cost_multiplier=1.5)
     hot_result = fe.run_forecast(bundle, hot, tmp_path)
     assert (hot_result.products["slip_depletion_date"] <= hot_result.products["base_depletion_date"]).all()
-    gamma = hot_result.products.set_index("product_id").loc["PROD-GAMMA"]
-    assert gamma["slip_gap_at_period_end"] < gamma["base_gap_at_period_end"]
+    p1 = hot_result.products.set_index("product_id").loc["PROD-1"]
+    assert p1["slip_gap_at_period_end"] < p1["base_gap_at_period_end"]
 
 
 # ---------------------------------------------------------------- risk tiers
 @pytest.mark.parametrize("base, slip, tier", [
-    (date(2026, 12, 20), date(2026, 12, 10), "Critical"),     # base runs out before period end
-    (date(2027, 2, 1), date(2026, 12, 20), "Warning"),        # only the slip case runs out early
-    (date(2027, 1, 10), date(2027, 1, 5), "Warning"),         # base runs out inside the 4-week buffer
-    (date(2027, 3, 1), date(2027, 2, 15), "Healthy"),         # beyond period end plus buffer
+    (date(2027, 3, 20), date(2027, 3, 10), "Critical"),     # base runs out before period end
+    (date(2027, 5, 1), date(2027, 3, 20), "Warning"),        # only the slip case runs out early
+    (date(2027, 4, 14), date(2027, 4, 5), "Warning"),         # last day of the 2-week grace period
+    (date(2027, 4, 15), date(2027, 4, 5), "Healthy"),         # the day after the grace period
     (None, None, "Healthy"),                                  # never runs out within the horizon
 ])
 def test_classify_cliff_risk(cfg, base, slip, tier):
@@ -86,7 +139,7 @@ def test_classify_cliff_risk(cfg, base, slip, tier):
 
 def test_missing_data_is_insufficient_not_guessed(cfg):
     assert fe.classify_cliff_risk(None, None, PE, cfg, has_data=False)[0] == "Insufficient Data"
-    assert fe.classify_cliff_risk(date(2026, 12, 1), None, None, cfg, has_data=True)[0] == "Insufficient Data"
+    assert fe.classify_cliff_risk(date(2027, 3, 1), None, None, cfg, has_data=True)[0] == "Insufficient Data"
 
 
 # ---------------------------------------------------------------- contractor roll-off
@@ -116,12 +169,12 @@ def test_rolloff_on_buffer_end_day_is_flagged():
 
 
 def test_sample_rolloffs_and_decision_dates(products):
-    gamma = products.loc["PROD-GAMMA"]
-    assert [r["member_id"] for r in gamma["rolloff"]] == ["EMP-11", "EMP-12", "EMP-03"]
-    first = gamma["rolloff"][0]["contract_end_date"]
-    assert first - fe.ROLLOFF_DECISION_LEAD == date(2026, 12, 1)
-    assert any("by Dec 01" in a for a in gamma["actions"])
-    assert products.loc["PROD-BETA", "rolloff"] == []        # EMP-08 ends Mar 31, after the buffer
+    p1 = products.loc["PROD-1"]
+    assert [r["member_id"] for r in p1["rolloff"]] == ["EMP-11", "EMP-12", "EMP-03"]
+    first = p1["rolloff"][0]["contract_end_date"]
+    assert first - fe.ROLLOFF_DECISION_LEAD == date(2027, 2, 26)
+    assert any("by Feb 26" in a for a in p1["actions"])
+    assert products.loc["PROD-3", "rolloff"] == []        # EMP-08 ends Jun 30, after the grace period
 
 
 # ---------------------------------------------------------------- exports
@@ -136,13 +189,13 @@ def test_exports_use_member_ids_never_names(result, bundle, tmp_path):
 
 
 def test_report_includes_a_given_summary_and_omits_it_otherwise(result, bundle):
-    with_summary = fe.render_markdown_report(result, bundle, "GAMMA runs out Dec 29.")
-    assert "## Executive Summary" in with_summary and "GAMMA runs out Dec 29." in with_summary
+    with_summary = fe.render_markdown_report(result, bundle, "Product 1 runs out Mar 16.")
+    assert "## Executive Summary" in with_summary and "Product 1 runs out Mar 16." in with_summary
     assert "## Executive Summary" not in fe.render_markdown_report(result, bundle)
 
 
 def test_cli_writes_both_files(tmp_path):
-    assert fe.main(["--as-of-date", "2026-11-21", "--output-dir", str(tmp_path)]) == 0
+    assert fe.main(["--as-of-date", "2026-12-24", "--output-dir", str(tmp_path)]) == 0
     assert (tmp_path / fe.REPORT_FILENAME).exists() and (tmp_path / fe.FORECAST_FILENAME).exists()
 
 

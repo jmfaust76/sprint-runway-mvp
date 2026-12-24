@@ -15,7 +15,7 @@ import portal as pt
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = str(ROOT / "src" / "app.py")
-CFG = fe.ForecastConfig(as_of_date=date(2026, 11, 21))
+CFG = fe.ForecastConfig(as_of_date=date(2026, 12, 24))
 
 
 def sample_workbook() -> bytes:

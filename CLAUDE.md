@@ -10,12 +10,14 @@ Your goal is to connect Agile delivery signals (velocity, throughput, carryover/
 - **No Timesheet Assumption:** Never require individual developer hour logs. Calculate sprint and weekly burn from `(allocation_pct / 100) * blended_hourly_rate * weekly_hours`, scaled to `sprint_length_weeks`.
 
 ## 3. Core MVP Scope & Architecture Rules
-- **Stage 1 (MVP):** Support local CSV / spreadsheet inputs (`budgets.csv`, `roster_allocations.csv`, `delivery_metrics.csv`) and generate:
+- **Stage 1 (MVP):** Support the four-tab workbook (Settings, Products, Team, Sprints, plus optional Advanced), the earlier three-tab workbook, and local CSVs (`budgets.csv`, `roster_allocations.csv`, `delivery_metrics.csv`), and generate:
   1. A local interactive Streamlit + Plotly web dashboard (`src/app.py`) with data-freshness timestamps and scenario controls.
   2. Structured exports in `/output`: an executive Markdown brief (`runway_and_risk_report.md`) and a machine-readable forecast table (`team_runway_forecast.csv`).
 - **Stage 2 Ready:** Keep data ingestion modular behind clean loader functions so CSV/Google Sheet readers can later extend to scheduled Jira Cloud / Azure DevOps REST API syncs (hourly/daily) without rewriting forecasting math.
 - **Dashboard & Output Requirements:** The dashboard and the brief must show:
-  - Four headline KPIs: total remaining budget, portfolio weekly burn (FTE vs. contractor), products at cliff risk, and unfunded backlog points (Base / Slip).
+  - Three views: Dashboard, Products, How it works. Use plain words on screen (money left, spending per week, if work slips), not Base / Slip / burn / cliff.
+  - Five headline KPIs: total remaining budget, portfolio weekly burn (FTE vs. contractor), products at risk, unfunded backlog points (today's pace / if work slips), and due dates at risk.
+  - A dated "Decisions needed" list, soonest first.
   - Per-product detail comparing Base and Slip: depletion dates, gap at `period_end`, runway against `period_end` and the cliff buffer, and any contractor decision date.
   - When `target_release_date` is given: the due date, projected finish (Base / Slip) and schedule status, shown separately from the money risk tier.
   - Recommended PO / Leadership actions per product.
@@ -31,7 +33,7 @@ For each product/squad as of the configured `--as-of-date` (defaults to today):
   - **Optimistic Case:** Burn rate equal to Base (same depletion date), with +10% velocity upside and 50% lower carryover/rework drag to show scope-fit upside.
   - **Slip / Rework Risk Case:** Applies the configurable slip/rework multiplier (default `1.20x`) to weekly burn (modeling surge/backfill cost) and raises the carryover and rework rates by 20% each (rate × 1.20, default `slip_drag_increase` 0.20) before computing net velocity. This is not a flat 20% cut to net velocity.
   - Compute exact **Projected Depletion Date** and **Runway Variance (Days/Weeks)** relative to `period_end`.
-- **Risk Tiers** (cliff buffer defaults to 4 weeks after `period_end`):
+- **Risk Tiers** (cliff buffer, shown to users as the "grace period", defaults to 2 weeks after `period_end`):
   - **Critical:** the Base case runs out before `period_end`.
   - **Warning:** the Slip case runs out before `period_end`, or the Base case runs out inside the cliff buffer.
   - **Healthy:** the Base case lasts past `period_end` plus the buffer, and the Slip case lasts past `period_end`.

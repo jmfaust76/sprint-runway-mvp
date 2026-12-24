@@ -19,8 +19,8 @@ import json
 import os
 import re
 import shutil
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -266,7 +266,12 @@ def process_upload(store: Store, client: Client, filename: str, data: bytes, upl
 
     up = store.add_upload(client.client_id, filename, data, uploaded_by)
     try:
-        bundle = fe.load_all(fe.ExcelSource(store.local_file(client.client_id, up)), cfg)
+        source = fe.ExcelSource(store.local_file(client.client_id, up))
+        bundle = fe.load_all(source, cfg)
+        if bundle.as_of:                                 # forecast from the day the numbers are from
+            if bundle.as_of > date.today() + timedelta(days=1):
+                raise fe.InputSourceError(f"Today's date on the Settings tab is {bundle.as_of}, which is in the future.")
+            cfg = replace(cfg, as_of_date=bundle.as_of)
     except fe.InputSourceError as exc:
         store.remove_upload(client.client_id, up)
         raise PortalError(f"We couldn't use this file: {exc}") from exc

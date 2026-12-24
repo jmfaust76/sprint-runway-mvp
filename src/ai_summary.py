@@ -38,8 +38,9 @@ budget period ends. You receive the forecast results as JSON.
 Write two parts, about 150 words in total:
 1. One short paragraph (2 to 4 sentences): the overall picture. Say which products may run out of money and \
 when, compared with the budget period end, and how much the healthy products have left over.
-2. A line that says "Decisions needed:" followed by 2 to 4 bullets starting with "- ". Each bullet is one \
-concrete decision with its date and, where relevant, its dollar amount.
+2. A line that says "Decisions needed:" followed by 3 to 5 bullets starting with "- ", soonest first. Take them \
+from the "decisions" list in the facts: use each decision's own "decide_by" date and amount exactly, and never give a \
+decision any other deadline. You may join two decisions for the same product on the same date into one bullet.
 
 Rules:
 - Use only numbers and dates that appear in the facts. You may write them in the same form or rounded \
@@ -47,7 +48,10 @@ Rules:
 new ones, and never estimate.
 - A negative money_left_at_period_end value is a shortfall; describe it as a positive amount needed \
 (for example "a $2,857 shortfall").
-- Refer to people only by member ID (for example EMP-11). Never guess names or roles beyond what is given.
+- Call each product by its product_name. Refer to contractors by how many there are (for example "3 contractors"), \
+not by ID. Never guess names or roles.
+- Use plain words: "at today's pace", "if work slips", "runs out", "spending" and "grace period". Don't write \
+"base case", "slip case", "depletes", "burn" or "cliff buffer". Don't use long dashes.
 - Money risk (risk_tier) and schedule are separate. If a product has a "schedule", you may say whether it \
 finishes by its due date; a "Hard" deadline is a firm commitment, a "Soft" one is a target that can move.
 - If a product's risk tier is "Insufficient Data", say its risk can't be assessed until the missing data is added.
@@ -103,21 +107,20 @@ def build_facts(result: fe.ForecastResult) -> dict:
         rolloffs = [{
             "member_id": r["member_id"],
             "contract_end": _iso(r["contract_end_date"]),
-            "inside_cliff_buffer": bool(r.get("in_buffer")),
-            "share_of_product_burn_pct": _whole(r["share_of_burn_pct"]),
+            "inside_grace_period": bool(r.get("in_buffer")),
+            "share_of_product_spending_pct": _whole(r["share_of_burn_pct"]),
         } for r in p["rolloff"]]
-        first_end = min((_as_date(r["contract_end_date"]) for r in p["rolloff"]), default=None)
         days = (pe - base).days if pe and base else None
         backlog, deliver = _whole(p["remaining_backlog_points"]), p["base_deliverable_points"]
         products.append({
             "product_id": str(p["product_id"]),
-            "product_name": str(p["product_name"]),
+            "product_name": str(p["display_name"]),
             "risk_tier": p["risk_tier"],
             "risk_reason": p["risk_reason"],
             "budget_period_end": _iso(pe),
             "money_left_now": _whole(p["remaining_budget"]),
-            "weekly_burn": _whole(p["base_weekly_burn"]),
-            "contractor_share_of_burn_pct": _whole(p["contractor_share_pct"]),
+            "weekly_spending": _whole(p["base_weekly_burn"]),
+            "contractor_share_of_spending_pct": _whole(p["contractor_share_pct"]),
             "runs_out_normal_pace": _iso(base),
             "runs_out_if_work_slips": _iso(p["slip_depletion_date"]),
             "days_runs_out_before_period_end": days if days is not None and days > 0 else None,
@@ -131,7 +134,6 @@ def build_facts(result: fe.ForecastResult) -> dict:
             "false_velocity": fe.has_flag(p["false_velocity"]),
             "contractor_rolloff_count": len(rolloffs),
             "contractor_rolloffs": rolloffs,
-            "decide_on_contractors_by": _iso(first_end - fe.ROLLOFF_DECISION_LEAD) if first_end else None,
             "recommended_actions": list(p["actions"]),
         })
         due = _as_date(p["target_release_date"])
@@ -157,8 +159,8 @@ def build_facts(result: fe.ForecastResult) -> dict:
     facts = {
         "as_of": cfg.as_of_date.isoformat(),
         "currency": "USD",
-        "cliff_buffer_weeks": cfg.cliff_buffer_weeks,
-        "slip_burn_multiplier": cfg.slip_cost_multiplier,
+        "grace_period_weeks": cfg.cliff_buffer_weeks,
+        "slip_spending_multiplier": cfg.slip_cost_multiplier,
         "portfolio": {
             "products": int(K["product_count"]),
             "products_at_risk": int(K["products_at_cliff_risk"]),
@@ -169,14 +171,19 @@ def build_facts(result: fe.ForecastResult) -> dict:
             "money_left_now": _whole(K["total_remaining_budget"]),
             "money_left_in_at_risk_products": _whole(at_risk["remaining_budget"].sum(skipna=True)),
             "healthy_products_left_over_at_period_end": _whole(healthy["base_gap_at_period_end"].clip(lower=0).sum(skipna=True)),
-            "weekly_burn": _whole(burn),
-            "fte_weekly_burn": _whole(K["portfolio_fte_weekly_burn"]),
-            "contractor_weekly_burn": _whole(K["portfolio_contractor_weekly_burn"]),
-            "contractor_share_of_burn_pct": _whole(K["portfolio_contractor_weekly_burn"] / burn * 100) if burn else None,
+            "weekly_spending": _whole(burn),
+            "employee_weekly_spending": _whole(K["portfolio_fte_weekly_burn"]),
+            "contractor_weekly_spending": _whole(K["portfolio_contractor_weekly_burn"]),
+            "contractor_share_of_spending_pct": _whole(K["portfolio_contractor_weekly_burn"] / burn * 100) if burn else None,
             "backlog_points_left": _whole(P["remaining_backlog_points"].sum(skipna=True)),
             "backlog_points_that_dont_fit_normal_pace": _whole(K["unfunded_backlog_points"]),
             "backlog_points_that_dont_fit_if_work_slips": _whole(K["slip_unfunded_backlog_points"]),
         },
+        # The same dated decisions the dashboard and brief show (fe.leadership_decisions is the only source).
+        "decisions": [{"decide_by": d.due.isoformat(), "decision": fe.decision_text(d, P),
+                       "products": list(d.names), "amount": _whole(d.amount), "points": _whole(d.points),
+                       "contractors": len(d.member_ids) or None}
+                      for d in fe.leadership_decisions(P, cfg.as_of_date)],
         "products": products,
     }
     if K.get("products_with_due_date"):
@@ -227,6 +234,7 @@ def _numbers(obj):
 
 def _ids(facts: dict) -> list[str]:
     ids = [p["product_id"] for p in facts["products"]]
+    ids += [p["product_name"] for p in facts["products"]]       # "Product 1" is a name, not a number
     ids += [r["member_id"] for p in facts["products"] for r in p["contractor_rolloffs"]]
     return sorted(set(ids), key=len, reverse=True)
 

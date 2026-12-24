@@ -11,7 +11,7 @@ Layers (top to bottom):
   4. Exporters     — Markdown brief + machine-readable CSV (member_id only, no names).
 
 CLI:
-  python src/forecast_engine.py --as-of-date 2026-11-21 --cliff-buffer-weeks 4 --slip-multiplier 1.2
+  python src/forecast_engine.py --as-of-date 2026-12-24 --cliff-buffer-weeks 2 --slip-multiplier 1.2
   python src/forecast_engine.py --data-dir ~/sprintrunway-clients/acme   # reports go to acme/output/
 """
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -69,10 +70,15 @@ METRICS_COLUMNS = [
 # --------------------------------------------------------------------------------------
 # Configuration & result containers
 # --------------------------------------------------------------------------------------
+def _day(d: date) -> str:
+    """'Mar 5', the one date style used in sentences."""
+    return f"{d:%b} {d.day}"
+
+
 @dataclass(frozen=True)
 class ForecastConfig:
     as_of_date: date = field(default_factory=date.today)
-    cliff_buffer_weeks: float = 4.0
+    cliff_buffer_weeks: float = 2.0
     # Slip case: multiplier on weekly burn (deadline surge / backfill cost) ...
     slip_cost_multiplier: float = 1.20
     # ... plus this relative increase in carryover/rework drag on net velocity.
@@ -91,33 +97,33 @@ class ForecastConfig:
     honor_contract_end_dates: bool = False
 
     def assumptions(self) -> list[str]:
+        """What the model assumes, in plain words (dashboard and brief)."""
         lines = [
-            f"As-of date: {self.as_of_date.isoformat()}; `remaining_budget` is treated as valid on this "
-            "date (no unrecorded spend is estimated).",
-            "Burn = (allocation_pct / 100) x blended_hourly_rate x weekly_hours; no timesheets used. "
-            "Weekly burn is spread evenly across calendar days.",
-            f"Base: current burn; net velocity = velocity x (1 - carryover%) x (1 - rework%).",
-            f"Optimistic: burn = Base (same depletion date); velocity +{self.optimistic_velocity_uplift:.0%}, "
-            f"carryover/rework drag -{self.optimistic_drag_reduction:.0%}.",
-            f"Slip / Rework: weekly burn x{self.slip_cost_multiplier:.2f} (surge/backfill cost); "
-            f"carryover/rework drag +{self.slip_drag_increase:.0%}.",
-            f"Cliff buffer: {self.cliff_buffer_weeks:g} weeks. Critical = Base depletes before period_end; "
-            "Warning = Slip depletes before period_end, or Base depletes within the buffer after period_end.",
-            "Scope fit: deliverable points = affordable sprints (until budget exhaustion) x effective net velocity.",
-            f"False Velocity flag: carryover >= {self.false_velocity_carryover_pct:g}% or rework >= "
-            f"{self.false_velocity_rework_pct:g}%.",
+            f"**Date:** every number is as of {_day(self.as_of_date)}, {self.as_of_date.year}. Money left is taken as correct on that "
+            "date; spending since then isn't estimated.",
+            "**Spending:** each person's share of time x hourly rate x hours per week, spread evenly over the week. "
+            "No timesheets.",
+            "**At today's pace:** current spending, and the points each team really finishes: points planned, minus "
+            "work carried over, minus work redone.",
+            f"**If work slips:** spending is {self.slip_cost_multiplier - 1:.0%} higher (extra help or overtime), and "
+            f"carryover and rework are {self.slip_drag_increase:.0%} worse.",
+            f"**Best case:** same spending, {self.optimistic_velocity_uplift:.0%} more points per sprint and "
+            f"{self.optimistic_drag_reduction:.0%} less carryover and rework.",
+            f"**Money status:** Critical means money runs out before the budget period ends at today's pace. Warning "
+            f"means it runs out early only if work slips, or within the {self.cliff_buffer_weeks:g}-week grace period "
+            "after the budget period. Otherwise it's Healthy.",
+            "**Finish date:** points left divided by the points finished per sprint. Money doesn't change this date.",
+            "**Work the money won't cover:** points left, minus the points the team can finish before its money runs out.",
+            f"**Velocity warning:** shown when {self.false_velocity_carryover_pct:g}% or more of planned work isn't "
+            f"finished, or {self.false_velocity_rework_pct:g}% or more is redone.",
         ]
         if self.honor_contract_end_dates:
-            lines.append(
-                "Honor Contract End Dates: ON — contractor burn stops after contract_end_date. Velocity is NOT "
-                "reduced for roll-off, so scope-fit under this toggle is an upper bound."
-            )
+            lines.append("**Contractors leaving:** their cost stops on their contract end date. Points per sprint are not "
+                         "reduced, so the work that fits is a best case.")
         else:
-            lines.append(
-                "Honor Contract End Dates: OFF — burn held flat through period_end (work assumed to continue via "
-                "renewal or backfill); a contract ending before period_end or inside the cliff buffer surfaces as "
-                "a Turnover Risk flag."
-            )
+            lines.append("**Contractors leaving:** spending stays level because we assume each contract is renewed or "
+                         "the person replaced. Contracts ending before the budget period ends, or in the grace period, "
+                         "are flagged.")
         return lines
 
 
@@ -127,10 +133,17 @@ class DataIssue:
     product_id: str | None
     field: str
     message: str
+    row: int | None = None          # spreadsheet row, when known
 
     def __str__(self) -> str:
-        where = f"{self.product_id} · " if self.product_id else ""
-        return f"[{self.source}] {where}{self.field}: {self.message}"
+        tab = f"{self.source} tab" + (f", row {self.row}" if self.row else "")
+        where = f" ({self.product_id})" if self.product_id else ""
+        return f"{tab}{where}, {self.field}: {self.message}"
+
+
+def _row_no(row) -> int | None:
+    n = row.get("_row")
+    return int(n) if n is not None and not pd.isna(n) else None
 
 
 @dataclass
@@ -141,6 +154,7 @@ class InputBundle:
     issues: list[DataIssue]
     source_label: str
     loaded_at_utc: datetime
+    as_of: date | None = None       # "Today's date" from the template's Settings tab, when the file has one
 
 
 @dataclass
@@ -216,8 +230,150 @@ def _cell_text(value) -> str:
     return str(value).strip()
 
 
+# The template people fill in: plain-English tabs and headers, mapped here to the engine's columns.
+TEMPLATE_TABS = ("Settings", "Products", "Team", "Sprints")
+TEMPLATE_ADVANCED = "Advanced (optional)"
+TEMPLATE_SETTINGS = {"company": "Company name", "as_of": "Today's date", "period_end": "Budget period ends",
+                     "weekly_hours": "Hours per week", "sprint_length_weeks": "Sprint length (weeks)"}
+TEMPLATE_HEADERS = {
+    "Products": {"product_name": "Product", "total_annual_budget": "Annual budget ($)", "remaining_budget": "Money left ($)",
+                 "remaining_backlog_points": "Work left (points)", "target_release_date": "Due date"},
+    "Team": {"name": "Person (any label)", "role": "Role", "employment_type": "Employee or contractor",
+             "product_name": "Product", "allocation_pct": "% of time", "blended_hourly_rate": "Hourly rate ($)",
+             "contract_end_date": "Contract ends (contractors)"},
+    "Sprints": {"product_name": "Product", "avg_velocity_points": "Points planned per sprint",
+                "carryover_pct": "% not finished", "rework_pct": "% redone"},
+    TEMPLATE_ADVANCED: {"product_name": "Product", "deadline_type": "Deadline type (Hard or Soft)",
+                        "active_blockers": "Active blockers", "avg_throughput_items": "Items finished per sprint",
+                        "period_start": "Budget period starts", "target_release_note": "Release note"},
+}
+TEMPLATE_SOURCES = {"budgets": "Products", "roster": "Team", "delivery_metrics": "Sprints"}
+# Columns the template leaves out or keeps in Advanced (blank is fine), or asks for once in Settings (reported once there).
+TEMPLATE_QUIET = {"period_start", "avg_throughput_items", "active_blockers", "period_end", "last_synced_utc"}
+EXAMPLE_COMPANY = "Sample Business"      # the filled-in example's company name: how an unchanged example is recognized
+
+
+def _norm(x) -> str:
+    return " ".join(str(x).split())
+
+
+def _tab_key(name: str) -> str:
+    """'2. Products' and 'products ' both mean Products."""
+    return re.sub(r"^\d+[.)]\s*", "", _norm(name)).lower()
+
+
+def _from_template(sheets: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], date | None, list[DataIssue]]:
+    """The template's tabs as the engine's three raw tables. Products are matched by name (any capitalization);
+    people get generated IDs (EMP-01, ...), and rows with the same label are the same person."""
+    notes: list[DataIssue] = []
+
+    def pick(tab: str) -> pd.DataFrame:
+        raw, out = sheets[tab], pd.DataFrame()
+        found = {_norm(c).lower(): c for c in raw.columns}
+        for col, header in TEMPLATE_HEADERS[tab].items():
+            src = found.get(header.lower())
+            if src is None and tab != TEMPLATE_ADVANCED:
+                notes.append(DataIssue(tab, None, header, "column not found. Keep the header row as it is in the template"))
+            out[col] = raw[src] if src is not None else pd.Series([""] * len(raw), index=raw.index, dtype=object)
+        out["_row"] = raw["_row"] if "_row" in raw else pd.Series(dtype=float)
+        return out
+
+    raw = sheets["Settings"]
+    answers = {_norm(r.iloc[0]).lower(): (r.iloc[1] if len(r) > 2 else "", r["_row"]) for _, r in raw.iterrows()}
+    given = {k: answers.get(label.lower(), ("", None)) for k, label in TEMPLATE_SETTINGS.items()}
+
+    def setting_date(key: str, if_blank: str) -> date | None:
+        text, row = given[key]
+        if _blank(text):
+            notes.append(DataIssue("Settings", None, TEMPLATE_SETTINGS[key], if_blank, row))
+            return None
+        try:
+            return date.fromisoformat(str(text)[:10])
+        except ValueError:
+            notes.append(DataIssue("Settings", None, TEMPLATE_SETTINGS[key],
+                                   f"not a date: {text!r}. Use a date like 2027-03-31", row))
+            return None
+
+    def setting_number(key: str, default: float) -> str:
+        text, row = given[key]
+        try:
+            if float(text) > 0:
+                return str(text)
+            why = f"{text!r} isn't above 0"
+        except ValueError:
+            why = "blank" if _blank(text) else f"not a number: {text!r}"
+        notes.append(DataIssue("Settings", None, TEMPLATE_SETTINGS[key], f"{why}, so {default:g} is used", row))
+        return f"{default:g}"
+
+    as_of = setting_date("as_of", "blank, so the forecast date is the day you upload")
+    period_end = setting_date("period_end", "missing, so money risk can't be worked out")
+    defaults = ForecastConfig()
+    hours = setting_number("weekly_hours", defaults.default_weekly_hours)
+    sprint = setting_number("sprint_length_weeks", defaults.default_sprint_length_weeks)
+    prefix = EXAMPLE_ID_PREFIX if _norm(given["company"][0]).lower() == EXAMPLE_COMPANY.lower() else ""
+
+    products, team, sprints, adv = pick("Products"), pick("Team"), pick("Sprints"), pick(TEMPLATE_ADVANCED)
+    names: dict[str, str] = {}
+
+    def product_ids(df: pd.DataFrame, tab: str) -> pd.DataFrame:
+        blank = df["product_name"].map(_blank).astype(bool)
+        for _, r in df[blank].iterrows():
+            notes.append(DataIssue(tab, None, "Product", "no product chosen, so this row isn't used", _row_no(r)))
+        df = df[~blank].copy()
+        df["product_name"] = [names.setdefault(_norm(n).lower(), _norm(n)) for n in df["product_name"]]
+        df["product_id"] = prefix + df["product_name"].astype(str)
+        return df
+
+    products = product_ids(products, "Products")
+    team, sprints = product_ids(team, "Team"), product_ids(sprints, "Sprints")
+    adv = product_ids(adv, TEMPLATE_ADVANCED).drop_duplicates("product_id").set_index("product_id")
+    extra = lambda df, col: df["product_id"].map(adv[col].astype(object).to_dict()).astype(object).fillna("")            # noqa: E731
+
+    for col in ("deadline_type", "period_start", "target_release_note"):
+        products[col] = extra(products, col)
+    products["period_end"] = period_end.isoformat() if period_end else ""
+
+    people: dict[str, str] = {}
+    ids, kinds = [], []
+    for _, r in team.iterrows():
+        label = _norm(r["name"]).lower() or f"row {r['_row']}"
+        ids.append(people.setdefault(label, f"EMP-{len(people) + 1:02d}"))
+        kind = _norm(r["employment_type"]).lower()
+        if kind in ("contractor", "vendor", "contract"):
+            kinds.append("Contractor")
+            continue
+        kinds.append("FTE")
+        if kind not in ("employee", "fte"):
+            notes.append(DataIssue("Team", r["product_id"], TEMPLATE_HEADERS["Team"]["employment_type"],
+                                   ("blank" if not kind else f"expected Employee or Contractor, got {r['employment_type']!r}")
+                                   + ", so this person is counted as an employee", _row_no(r)))
+    team["member_id"], team["employment_type"], team["weekly_hours"] = ids, kinds, hours
+
+    sprints["sprint_length_weeks"] = sprint
+    sprints["last_synced_utc"] = f"{as_of.isoformat()}T00:00:00Z" if as_of else ""
+    for col in ("active_blockers", "avg_throughput_items"):
+        sprints[col] = extra(sprints, col)
+    return {"budgets": products, "roster": team, "delivery_metrics": sprints}, as_of, notes
+
+
+def _template_issues(source: ExcelSource, issues: list[DataIssue]) -> list[DataIssue]:
+    """Validation notes in the template's own words: its tab names and column headers."""
+    gone = {(n.source, n.field) for n in source.notes if "column not found" in n.message}
+    out = list(source.notes)
+    for i in issues:
+        tab = TEMPLATE_SOURCES.get(i.source, i.source)
+        headers = {**TEMPLATE_HEADERS[TEMPLATE_ADVANCED], **TEMPLATE_HEADERS[tab]}
+        label = headers.get(i.field, i.field)
+        if (tab, label) in gone or (i.field in TEMPLATE_QUIET and i.message.startswith("missing")):
+            continue                                                   # already said once
+        out.append(DataIssue(tab, i.product_id, label, i.message, i.row))
+    return out
+
+
 class ExcelSource:
-    """Reads the three MVP tables from one .xlsx workbook: one tab per table, named like the CSV files.
+    """Reads one .xlsx workbook in either layout:
+    - today's template: Settings, Products, Team, Sprints and an optional Advanced tab (see _from_template)
+    - the earlier three-tab workbook: one tab per table, named like the CSV files
 
     Cells are converted to the same text the CSV reader produces, so validation and forecasting are
     identical for both formats. Fully blank rows (e.g. leftover formatting) are dropped.
@@ -229,12 +385,27 @@ class ExcelSource:
         self.path = Path(path)
         self.label = f"Workbook: {self.path.name}"
         self._tables: dict[str, pd.DataFrame] | None = None
+        self.is_template = False
+        self.as_of: date | None = None
+        self.notes: list[DataIssue] = []        # found while reading the template's own tabs
 
     def _load(self) -> dict[str, pd.DataFrame]:
         if self._tables is None:
             try:
                 with pd.ExcelFile(self.path, engine="openpyxl") as book:
                     missing = [s for s in self.SHEETS.values() if s not in book.sheet_names]
+                    tabs = {_tab_key(n): n for n in book.sheet_names}
+                    if missing and any(t.lower() in tabs for t in TEMPLATE_TABS):
+                        gone = [t for t in TEMPLATE_TABS if t.lower() not in tabs]
+                        if gone:
+                            raise InputSourceError(f"{self.path.name} is missing tab(s): {', '.join(gone)}. "
+                                                   f"Tabs found: {', '.join(book.sheet_names)}.")
+                        sheets = {t: self._read_sheet(book, tabs[t.lower()], numbered=True) for t in TEMPLATE_TABS}
+                        adv = tabs.get(_tab_key(TEMPLATE_ADVANCED))
+                        sheets[TEMPLATE_ADVANCED] = self._read_sheet(book, adv, numbered=True) if adv else pd.DataFrame()
+                        self.is_template = True
+                        self._tables, self.as_of, self.notes = _from_template(sheets)
+                        return self._tables
                     if missing:
                         raise InputSourceError(
                             f"{self.path.name} is missing tab(s): {', '.join(missing)}. "
@@ -247,11 +418,14 @@ class ExcelSource:
         return self._tables
 
     @staticmethod
-    def _read_sheet(book: pd.ExcelFile, sheet: str) -> pd.DataFrame:
+    def _read_sheet(book: pd.ExcelFile, sheet: str, numbered: bool = False) -> pd.DataFrame:
         raw = pd.read_excel(book, sheet_name=sheet, dtype=object)
         df = raw.map(_cell_text)
         df.columns = [str(c).strip() for c in raw.columns]
-        return df[~(df == "").all(axis=1)].reset_index(drop=True)
+        filled = ~(df == "").all(axis=1)
+        if numbered:
+            df["_row"] = range(2, len(df) + 2)
+        return df[filled].reset_index(drop=True)
 
     def budgets(self) -> pd.DataFrame:
         return self._load()["budgets"]
@@ -332,13 +506,13 @@ def _parse_numeric(df, cols, source, issues, id_col="product_id", allow_blank=()
             raw = row[col]
             if _blank(raw):
                 if col not in allow_blank:
-                    issues.append(DataIssue(source, row.get(id_col) or None, col, "missing value"))
+                    issues.append(DataIssue(source, row.get(id_col) or None, col, "missing value", _row_no(row)))
                 parsed.append(float("nan"))
                 continue
             try:
                 parsed.append(float(str(raw).replace(",", "").replace("$", "")))
             except ValueError:
-                issues.append(DataIssue(source, row.get(id_col) or None, col, f"not a number: {raw!r}"))
+                issues.append(DataIssue(source, row.get(id_col) or None, col, f"not a number: {raw!r}", _row_no(row)))
                 parsed.append(float("nan"))
         df[col] = pd.Series(parsed, index=df.index, dtype="float64")
     return df
@@ -351,13 +525,13 @@ def _parse_dates(df, cols, source, issues, id_col="product_id", allow_blank=()):
             raw = row[col]
             if _blank(raw):
                 if col not in allow_blank:
-                    issues.append(DataIssue(source, row.get(id_col) or None, col, "missing date"))
+                    issues.append(DataIssue(source, row.get(id_col) or None, col, "missing date", _row_no(row)))
                 parsed.append(None)
                 continue
             try:
                 parsed.append(date.fromisoformat(str(raw).strip()[:10]))
             except ValueError:
-                issues.append(DataIssue(source, row.get(id_col) or None, col, f"invalid date: {raw!r}"))
+                issues.append(DataIssue(source, row.get(id_col) or None, col, f"not a date: {raw!r}. Use a date like 2027-03-31", _row_no(row)))
                 parsed.append(None)
         df[col] = pd.Series(parsed, index=df.index, dtype="object")
     return df
@@ -372,8 +546,8 @@ def _flag_fractions(df, cols, source, issues, label_col=None):
             if pd.notna(v) and 0 < v < 1:
                 who = f"{row[label_col]} " if label_col else ""
                 issues.append(DataIssue(source, row.get("product_id") or None, col,
-                                        f"{who}value {v:g} looks like a fraction; this column expects 0–100 "
-                                        "(32 means 32%). Used as-is."))
+                                        f"{who}value {v:g} looks like a fraction; this column expects 0 to 100 "
+                                        "(32 means 32%). Used as-is.", _row_no(row)))
 
 
 def _parse_release(df: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame:
@@ -382,7 +556,7 @@ def _parse_release(df: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame:
         for _, row in df.iterrows():
             if _blank(row["target_release_date"]):
                 issues.append(DataIssue("budgets", row.get("product_id") or None, "target_release_date",
-                                        "no due date — schedule not checked"))
+                                        "no due date, so the schedule isn't checked", _row_no(row)))
         df = _parse_dates(df, ["target_release_date"], "budgets", issues, allow_blank=("target_release_date",))
     else:
         df["target_release_date"] = pd.Series([None] * len(df), index=df.index, dtype="object")
@@ -422,13 +596,16 @@ def validate_budgets(raw: pd.DataFrame, issues: list[DataIssue]) -> pd.DataFrame
 
 def validate_roster(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIssue]) -> pd.DataFrame:
     df = _require_columns(raw, ROSTER_COLUMNS, "roster", issues)
+    start = len(issues)
     df = _parse_numeric(df, ["allocation_pct", "blended_hourly_rate"], "roster", issues, id_col="product_id")
+    for i in issues[start:]:                              # say what the gap does to the forecast
+        i.message += ". This person's cost isn't counted, so spending looks lower and the money looks like it lasts longer"
     _flag_fractions(df, ["allocation_pct"], "roster", issues, label_col="member_id")
     df = _parse_numeric(df, ["weekly_hours"], "roster", issues, allow_blank=("weekly_hours",))
     filled = df["weekly_hours"].isna()
     for _, row in df[filled].iterrows():
         issues.append(DataIssue("roster", row["product_id"], "weekly_hours",
-                                f"{row['member_id']} blank — documented default {cfg.default_weekly_hours:g} h/wk applied"))
+                                f"{row['member_id']} blank, so the default of {cfg.default_weekly_hours:g} hours a week is used"))
     df.loc[filled, "weekly_hours"] = cfg.default_weekly_hours
     df = _parse_dates(df, ["contract_end_date"], "roster", issues, allow_blank=("contract_end_date",))
     df["employment_type"] = df["employment_type"].astype(str).str.strip()
@@ -437,7 +614,8 @@ def validate_roster(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIss
     for _, row in df.iterrows():
         if row["is_contractor"] and row["contract_end_date"] is None:
             issues.append(DataIssue("roster", row["product_id"], "contract_end_date",
-                                    f"{row['member_id']} is a contractor with no contract_end_date — roll-off exposure unknown"))
+                                    f"{row['member_id']} is a contractor with no contract end date, so we can't tell when they leave",
+                                    _row_no(row)))
     totals = df.groupby("member_id")["allocation_pct"].sum()
     for mid, total in totals.items():
         if total > 100:
@@ -454,14 +632,14 @@ def validate_metrics(raw: pd.DataFrame, cfg: ForecastConfig, issues: list[DataIs
     filled = df["sprint_length_weeks"].isna()
     for _, row in df[filled].iterrows():
         issues.append(DataIssue("delivery_metrics", row["product_id"], "sprint_length_weeks",
-                                f"blank — documented default {cfg.default_sprint_length_weeks:g} weeks applied"))
+                                f"blank, so the default of {cfg.default_sprint_length_weeks:g} weeks is used"))
     df.loc[filled, "sprint_length_weeks"] = cfg.default_sprint_length_weeks
 
     synced = []
     for _, row in df.iterrows():
         raw_ts = row["last_synced_utc"]
         if _blank(raw_ts):
-            issues.append(DataIssue("delivery_metrics", row["product_id"], "last_synced_utc", "missing sync timestamp"))
+            issues.append(DataIssue("delivery_metrics", row["product_id"], "last_synced_utc", "missing sync date"))
             synced.append(None)
             continue
         try:
@@ -482,22 +660,40 @@ def load_all(source: DataSource | str | Path = DEFAULT_DATA_DIR, cfg: ForecastCo
     budgets = validate_budgets(source.budgets(), issues)
     roster = validate_roster(source.roster(), cfg, issues)
     metrics = validate_metrics(source.delivery_metrics(), cfg, issues)
+    template = isinstance(source, ExcelSource) and source.is_template
     if budgets.empty:
-        raise InputSourceError("The budgets table has no rows yet. Add at least one product.")
+        raise InputSourceError(f"The {'Products tab' if template else 'budgets table'} has no rows yet. "
+                               "Add at least one product.")
     if roster.empty:
-        raise InputSourceError("The roster_allocations table has no rows yet. Add at least one person.")
+        raise InputSourceError(f"The {'Team tab' if template else 'roster_allocations table'} has no rows yet. "
+                               "Add at least one person.")
 
     known = set(budgets["product_id"])
     for pid in sorted(set(roster["product_id"]) - known):
-        issues.append(DataIssue("roster", pid, "product_id", "allocations reference a product with no budget row"))
+        issues.append(DataIssue("roster", pid, "product_id", f"this product isn't in the {'Products tab' if template else 'budgets table'}, so these people aren't counted"))
     for pid in sorted(set(metrics["product_id"]) - known):
-        issues.append(DataIssue("delivery_metrics", pid, "product_id", "metrics reference a product with no budget row"))
+        issues.append(DataIssue("delivery_metrics", pid, "product_id", f"this product isn't in the {'Products tab' if template else 'budgets table'}, so its sprint numbers aren't used"))
     for pid in sorted(known - set(roster["product_id"])):
-        issues.append(DataIssue("roster", pid, "allocations", "no roster allocations — burn cannot be computed"))
+        issues.append(DataIssue("roster", pid, "allocations", "nobody is assigned, so spending can't be worked out"))
     for pid in sorted(known - set(metrics["product_id"])):
-        issues.append(DataIssue("delivery_metrics", pid, "metrics", "no delivery metrics — scope fit cannot be computed"))
+        issues.append(DataIssue("delivery_metrics", pid, "metrics", "no sprint numbers, so finish dates can't be worked out"))
 
-    return InputBundle(budgets, roster, metrics, issues, source.label, datetime.now(timezone.utc))
+    if template:
+        issues = _template_issues(source, issues)
+    return InputBundle(budgets, roster, metrics, issues, source.label, datetime.now(timezone.utc),
+                       getattr(source, "as_of", None))
+
+
+def file_as_of(location: str | Path) -> date | None:
+    """The date typed in the template's Settings tab, or None (older workbooks, CSVs, unreadable files)."""
+    try:
+        source = resolve_source(location)
+        if isinstance(source, ExcelSource):
+            source.budgets()
+            return source.as_of
+    except InputSourceError:
+        pass
+    return None
 
 
 # --------------------------------------------------------------------------------------
@@ -615,7 +811,7 @@ def project_scenarios(budgets: pd.DataFrame, metrics: pd.DataFrame, member_burn:
             sprints_needed, completion = float("nan"), None
             if not pd.isna(backlog) and nv > 0 and sprint_len > 0:
                 sprints_needed = backlog / nv
-                completion = as_of + timedelta(days=math.ceil(sprints_needed * sprint_len * 7))
+                completion = as_of + timedelta(days=math.floor(sprints_needed * sprint_len * 7))   # the day it happens, like depletion
             due: date | None = b["target_release_date"]
             sched_var = (completion - due).days if (completion and due) else None
 
@@ -652,12 +848,12 @@ def flag_false_velocity(metrics_row, cfg: ForecastConfig) -> str | None:
     if pd.isna(c) or pd.isna(r):
         return None
     if c >= cfg.false_velocity_carryover_pct or r >= cfg.false_velocity_rework_pct:
-        return (f"Nominal velocity {metrics_row['avg_velocity_points']:g} pts/sprint overstates delivery: "
-                f"carryover {c:g}%, rework {r:g}%")
+        return (f"{metrics_row['avg_velocity_points']:g} points are planned per sprint, but {c:g}% isn't finished "
+                f"and {r:g}% is redone")
     return None
 
 
-def flag_context_switching(member_burn: pd.DataFrame, pid: str) -> list[dict]:
+def flag_context_switching(member_burn: pd.DataFrame, pid: str, names: dict[str, str] | None = None) -> list[dict]:
     """Members on this product with allocation < 100%, and where the rest of their time goes."""
     out = []
     here = member_burn[(member_burn["product_id"] == pid) & (member_burn["allocation_pct"] < 100)]
@@ -667,7 +863,7 @@ def flag_context_switching(member_burn: pd.DataFrame, pid: str) -> list[dict]:
         out.append({
             "member_id": m["member_id"], "name": m["name"], "role": m["role"],
             "allocation_pct": m["allocation_pct"],
-            "other_products": others["product_id"].tolist(),
+            "other_products": [(names or {}).get(x, x) for x in others["product_id"]],
             "unallocated_pct": max(100 - total, 0),
         })
     return out
@@ -675,7 +871,7 @@ def flag_context_switching(member_burn: pd.DataFrame, pid: str) -> list[dict]:
 
 def flag_contractor_rolloff(member_burn: pd.DataFrame, pid: str, period_end: date | None,
                             product_weekly_burn: float, buffer_weeks: float = 0.0) -> list[dict]:
-    """Contractors whose contract ends before period_end, or inside the cliff buffer that follows it."""
+    """Contractors whose contract ends before period_end, or inside the grace period that follows it."""
     if period_end is None:
         return []
     buffer_end = period_end + timedelta(weeks=buffer_weeks)
@@ -697,15 +893,18 @@ def flag_contractor_rolloff(member_burn: pd.DataFrame, pid: str, period_end: dat
 def classify_cliff_risk(base_depletion: date | None, slip_depletion: date | None,
                         period_end: date | None, cfg: ForecastConfig, has_data: bool) -> tuple[str, str]:
     if not has_data or period_end is None:
-        return "Insufficient Data", "Budget, burn or period_end missing — risk cannot be assessed."
-    buffer_end = period_end + timedelta(weeks=cfg.cliff_buffer_weeks)
+        return "Insufficient Data", "Budget, spending or period end is missing, so money risk can't be assessed."
+    grace = f"{cfg.cliff_buffer_weeks:g}-week grace period"
     if base_depletion is not None and base_depletion < period_end:
-        return "Critical", f"Base case depletes {base_depletion:%b %d} — {(period_end - base_depletion).days} days before period end."
+        days = (period_end - base_depletion).days
+        return "Critical", (f"At today's pace, money runs out {_day(base_depletion)}, {days} day{'s' if days != 1 else ''} "
+                            "before the budget period ends.")
     if slip_depletion is not None and slip_depletion < period_end:
-        return "Warning", f"Slip case depletes {slip_depletion:%b %d}, before period end; Base holds to {base_depletion:%b %d, %Y}."
-    if base_depletion is not None and base_depletion <= buffer_end:
-        return "Warning", f"Base case depletes {base_depletion:%b %d, %Y}, inside the {cfg.cliff_buffer_weeks:g}-week buffer after period end."
-    return "Healthy", "Runway extends beyond period end plus buffer in Base and Slip cases."
+        lasts = f" At today's pace it lasts to {_day(base_depletion)}, {base_depletion.year}." if base_depletion else ""
+        return "Warning", f"If work slips, money runs out {_day(slip_depletion)}, before the budget period ends.{lasts}"
+    if base_depletion is not None and base_depletion <= period_end + timedelta(weeks=cfg.cliff_buffer_weeks):
+        return "Warning", f"At today's pace, money runs out {_day(base_depletion)}, {base_depletion.year}, inside the {grace}."
+    return "Healthy", (f"Money lasts past the {grace} at today's pace, and past the budget period if work slips.")
 
 
 def weeks_text(days: int) -> str:
@@ -726,19 +925,19 @@ def classify_schedule(base_done: date | None, slip_done: date | None, due: date 
         return "Can't estimate", "Velocity, sprint length or backlog is missing, so the finish date can't be estimated."
     kind = f"{deadline_type.lower()} " if deadline_type else ""
     if base_done > due:
-        reason = (f"Base case finishes {base_done:%b %d, %Y}, {weeks_text((base_done - due).days)} after the "
-                  f"{kind}due date ({due:%b %d, %Y}).")
+        reason = (f"At today's pace, finishes {_day(base_done)}, {base_done.year}, {weeks_text((base_done - due).days)} after the "
+                  f"{kind}due date ({_day(due)}, {due.year}).")
         status = "Late"
     elif slip_done is not None and slip_done > due:
-        reason = (f"On time at today's pace (finishes {base_done:%b %d, %Y}), but finishes {slip_done:%b %d, %Y} if "
-                  f"work slips, {weeks_text((slip_done - due).days)} after the {kind}due date ({due:%b %d, %Y}).")
+        reason = (f"On time at today's pace (finishes {_day(base_done)}, {base_done.year}), but finishes {_day(slip_done)}, {slip_done.year} if "
+                  f"work slips, {weeks_text((slip_done - due).days)} after the {kind}due date ({_day(due)}, {due.year}).")
         status = "At risk"
     else:
-        reason = (f"Finishes {base_done:%b %d, %Y}, {weeks_text((due - base_done).days)} before the {kind}due date "
-                  f"({due:%b %d, %Y}), even if work slips.")
+        reason = (f"Finishes {_day(base_done)}, {base_done.year}, {weeks_text((due - base_done).days)} before the {kind}due date "
+                  f"({_day(due)}, {due.year}), even if work slips.")
         status = "On track"
     if period_end is not None and due > period_end:
-        reason += (f" The due date is after the budget period ends ({period_end:%b %d, %Y}); "
+        reason += (f" The due date is after the budget period ends ({_day(period_end)}, {period_end.year}); "
                    "next period's funding isn't in this forecast.")
     return status, reason
 
@@ -767,60 +966,149 @@ def _money(x: float) -> str:
     return f"{sign}${abs(x):,.0f}"
 
 
+@dataclass(frozen=True)
+class Decision:
+    """One dated leadership decision. The decisions list, the brief and the Claude summary all read these."""
+    due: date
+    kind: str                       # contractors | scope | bridge | contingency | surplus
+    product_ids: tuple[str, ...]
+    names: tuple[str, ...]
+    tier: str
+    amount: float | None = None     # dollars
+    points: float | None = None
+    member_ids: tuple[str, ...] = ()
+
+
+DECISION_ORDER = {"contractors": 0, "scope": 1, "bridge": 2, "contingency": 3, "surplus": 4}
+
+
+def _real(x) -> bool:
+    return x is not None and not pd.isna(x)
+
+
+def product_decisions(p, as_of: date) -> list[Decision]:
+    """The one rule for deadlines on a single product:
+    - contractors: two weeks before the first contract ends
+    - scope cut (Late product): same day as its contractor decision, but never later than two weeks before the due
+      date (today if that has passed)
+    - bridge funding and slip contingency: by the date money runs out if work slips
+    """
+    ids, names, tier = (p["product_id"],), (p.get("display_name") or p["product_id"],), p["risk_tier"]
+    out: list[Decision] = []
+    contractors_due = None
+    if p["rolloff"]:
+        contractors_due = min(r["contract_end_date"] for r in p["rolloff"]) - ROLLOFF_DECISION_LEAD
+        out.append(Decision(contractors_due, "contractors", ids, names, tier,
+                            member_ids=tuple(r["member_id"] for r in p["rolloff"])))
+    if p.get("schedule_status") == "Late" and _real(p.get("target_release_date")):
+        cut = p.get("points_to_cut_for_due_date")
+        by_due = max(p["target_release_date"] - ROLLOFF_DECISION_LEAD, as_of)
+        out.append(Decision(min(contractors_due or by_due, by_due), "scope",
+                            ids, names, tier, points=float(cut) if _real(cut) and cut > 0 else None))
+    base_gap, slip_gap = p["base_gap_at_period_end"], p["slip_gap_at_period_end"]
+    by = p["slip_depletion_date"] if _real(p["slip_depletion_date"]) else p["base_depletion_date"]
+    if tier == "Critical" and _real(base_gap) and base_gap < 0 and _real(by):
+        out.append(Decision(by, "bridge", ids, names, tier, amount=float(-base_gap)))
+    elif tier == "Warning" and _real(slip_gap) and slip_gap < 0 and _real(by):
+        out.append(Decision(by, "contingency", ids, names, tier, amount=float(-slip_gap)))
+    return out
+
+
+def leadership_decisions(products: pd.DataFrame, as_of: date) -> list[Decision]:
+    """Every dated decision, soonest first. Money left over in Healthy products is decided by period end."""
+    out = [d for _, p in products.iterrows() for d in product_decisions(p, as_of)]
+    spare = products[(products["risk_tier"] == "Healthy") & (products["base_gap_at_period_end"].fillna(0) > 0)
+                     & products["period_end"].notna()]
+    if len(spare):
+        out.append(Decision(max(spare["period_end"]), "surplus", tuple(spare["product_id"]), tuple(spare["display_name"]),
+                            "Healthy", amount=float(spare["base_gap_at_period_end"].sum())))
+    return sorted(out, key=lambda d: (d.due, DECISION_ORDER[d.kind]))
+
+
+def join_names(names) -> str:
+    """'Product 3 and 4' style lists: 'Products 3 and 4', 'Portal, Billing and Reports'."""
+    names = list(names)
+    if len(names) > 1 and all(re.fullmatch(r"Product \S+", n) for n in names):
+        names = [n.removeprefix("Product ") for n in names]
+        names[0] = f"Products {names[0]}"
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def decision_text(d: Decision, products: pd.DataFrame) -> str:
+    """The decision as one plain sentence. Says how many contractors, never who (IDs are in the product details)."""
+    p = products[products["product_id"] == d.product_ids[0]].iloc[0]
+    who = join_names(d.names)
+    day = _day
+    if d.kind == "contractors":
+        n = len(d.member_ids)
+        return f"{who}: renew, convert or release {n} contractor{'s' if n != 1 else ''}"
+    if d.kind == "scope":
+        due, hard = day(p["target_release_date"]), p.get("deadline_type") == "Hard"
+        fix = f"cut about {d.points:.0f} points" if d.points else "re-plan the scope"
+        return f"{who}: {fix} or " + (f"add capacity to meet its hard {due} deadline" if hard else f"move its {due} due date")
+    if d.kind == "bridge":
+        return f"{who}: approve {_money(d.amount)} to reach {day(p['period_end'])}, or plan a wind-down"
+    if d.kind == "contingency":
+        return f"{who}: set aside {_money(d.amount)} in case work slips"
+    return f"{who}: keep or move the {_money(d.amount)} left over"
+
+
 def recommend_actions(p: dict, cfg: ForecastConfig) -> list[str]:
-    """Rule-based PO / Leadership actions. Uses member_id only (export-safe)."""
+    """Rule-based PO / Leadership actions. Uses member_id only (export-safe). Dates come from product_decisions."""
     acts: list[str] = []
     tier = p["risk_tier"]
     base_gap, slip_gap = p["base_gap_at_period_end"], p["slip_gap_at_period_end"]
-    if tier == "Critical":
-        acts.append(f"Leadership: approve bridge funding of at least {_money(-base_gap)} to reach period end "
-                    f"(Slip case needs {_money(-slip_gap)}), or plan a controlled ramp-down now.")
-    elif tier == "Warning" and not pd.isna(slip_gap) and slip_gap < 0:
-        acts.append(f"Leadership: pre-approve a {_money(-slip_gap)} contingency in case slip/rework surge materialises.")
+    when = {d.kind: d for d in product_decisions(p, cfg.as_of_date)}
+    if "contractors" in when:
+        d = when["contractors"]
+        first = min(r["contract_end_date"] for r in p["rolloff"])
+        acts.append(f"Leadership: by {_day(d.due)}, decide to renew, convert or release {', '.join(d.member_ids)} "
+                    f"(first contract ends {_day(first)}). Start handing over what they know now.")
+    if "bridge" in when:
+        acts.append(f"Leadership: by {_day(when['bridge'].due)}, approve at least {_money(-base_gap)} to reach the period "
+                    f"end ({_money(-slip_gap)} if work slips), or plan a controlled wind-down.")
+    elif "contingency" in when:
+        acts.append(f"Leadership: by {_day(when['contingency'].due)}, set aside {_money(-slip_gap)} in case work slips.")
     elif tier == "Warning":
-        acts.append("Leadership: confirm Q1 funding before period end — Base runway ends inside the cliff buffer.")
-    if p["rolloff"]:
-        first = p["rolloff"][0]["contract_end_date"]
-        ids = ", ".join(r["member_id"] for r in p["rolloff"])
-        decide_by = first - ROLLOFF_DECISION_LEAD
-        acts.append(f"Leadership: decide renew / convert / release for {ids} by {decide_by:%b %d} "
-                    f"(first roll-off {first:%b %d}); schedule knowledge-transfer sessions now.")
+        acts.append("Leadership: confirm next period's funding before this budget period ends. Money runs out inside "
+                    "the grace period.")
     if not pd.isna(p["base_unfunded_points"]) and p["base_unfunded_points"] > 0:
-        acts.append(f"PO: descope or defer ~{p['base_unfunded_points']:.0f} of {p['remaining_backlog_points']:.0f} "
-                    f"backlog points; re-sequence so the release-critical items land first.")
+        acts.append(f"PO: cut or defer about {p['base_unfunded_points']:.0f} of {p['remaining_backlog_points']:.0f} "
+                    "points the money won't cover. Put the must-have items first.")
     status, due = p.get("schedule_status"), p.get("target_release_date")
     if status in ("Late", "At risk") and due is not None:
         hard = p.get("deadline_type") == "Hard"
         cut, backlog = p.get("points_to_cut_for_due_date"), p["remaining_backlog_points"]
         if status == "Late":
             late = weeks_text(p["base_schedule_variance_days"])
-            fix = (f"Cut ~{cut:.0f} of {backlog:.0f} backlog points" if not pd.isna(cut) and cut > 0
-                   else "Re-plan the scope")
+            by = f"by {_day(when['scope'].due)}, "
+            fix = (f"cut about {cut:.0f} of {backlog:.0f} points" if not pd.isna(cut) and cut > 0
+                   else "re-plan the scope")
             if hard:
-                acts.append(f"Leadership: the hard {due:%b %d} deadline is missed by {late} at today's pace. "
-                            f"{fix} or add capacity now.")
+                acts.append(f"Leadership: the hard {_day(due)} deadline is missed by {late} at today's pace. "
+                            f"{by.capitalize()}{fix} or add capacity.")
             else:
-                acts.append(f"PO: lands {late} after the {due:%b %d} target at today's pace. {fix}, or move the date.")
+                acts.append(f"PO: {by}{fix}, or move the {_day(due)} due date. At today's pace the work is {late} late.")
         else:
             late = weeks_text(p["slip_schedule_variance_days"])
             if hard:
-                acts.append(f"Leadership: the hard {due:%b %d} deadline holds at today's pace but slips {late} if work "
-                            "slips. Sequence must-haves first and hold back contingency capacity.")
+                acts.append(f"Leadership: the hard {_day(due)} deadline holds at today's pace but is missed by {late} if "
+                            "work slips. Put must-haves first and hold back some capacity.")
             else:
-                acts.append(f"PO: on time for {due:%b %d} at today's pace, {late} late if work slips. "
-                            "Sequence must-haves first.")
+                acts.append(f"PO: on time for {_day(due)} at today's pace, {late} late if work slips. "
+                            "Put must-haves first.")
     if has_flag(p["false_velocity"]):
-        acts.append("PO / Scrum Master: run a carryover & rework root-cause; tighten Definition of Ready and cap WIP "
-                    "before committing to further scope.")
+        acts.append("PO / Scrum Master: find out why work is carried over or redone, and limit work in progress before "
+                    "taking on more scope.")
     if p["context_switching"]:
         ids = ", ".join(c["member_id"] for c in p["context_switching"])
-        acts.append(f"Leadership: review split allocations ({ids}); consolidate where possible to cut context-switch drag.")
+        acts.append(f"Leadership: review people split across products ({ids}) and combine their work where possible.")
     if not pd.isna(p["active_blockers"]) and p["active_blockers"] >= cfg.blocker_escalation_threshold:
-        acts.append(f"PO: escalate {p['active_blockers']:.0f} active blockers at the next leadership sync.")
+        acts.append(f"PO: raise {p['active_blockers']:.0f} active blockers at the next leadership sync.")
     if tier == "Healthy" and not pd.isna(base_gap) and base_gap > 0:
-        acts.append(f"Leadership: projected surplus of {_money(base_gap)} at period end — confirm carry-over rules "
-                    "or reallocate to at-risk products.")
-    return acts or ["No action required — keep monitoring."]
+        acts.append(f"Leadership: by {_day(p['period_end'])}, decide whether to keep the {_money(base_gap)} left over or "
+                    "move it to an at-risk product.")
+    return acts or ["No action needed. Keep watching."]
 
 
 def check_freshness(metrics: pd.DataFrame, as_of: date) -> list[str]:
@@ -828,40 +1116,40 @@ def check_freshness(metrics: pd.DataFrame, as_of: date) -> list[str]:
     for _, row in metrics.iterrows():
         ts = row["last_synced_utc"]
         if ts is None:
-            warnings.append(f"{row['product_id']}: no last_synced_utc — data freshness unknown.")
+            warnings.append(f"{row['product_id']}: no sync date, so we can't tell how fresh the data is.")
         elif ts.date() != as_of:
             diff = (as_of - ts.date()).days
             direction = "after" if diff > 0 else "before"
-            warnings.append(f"{row['product_id']}: as-of date {as_of} is {abs(diff)} day(s) {direction} last sync "
-                            f"({ts:%Y-%m-%d %H:%M} UTC). remaining_budget is not adjusted for the gap.")
+            warnings.append(f"{row['product_id']}: the forecast date {as_of} is {abs(diff)} day(s) {direction} the data's date "
+                            f"({ts:%Y-%m-%d}). Money left is not adjusted for the gap.")
     return warnings
 
 
 def compute_delta(products: pd.DataFrame, snapshot_path: Path) -> list[str]:
     """Compare against the last exported run. Never invents a baseline."""
     if not snapshot_path.exists():
-        return ["No prior baseline — this is the first exported run. Deltas will appear after the next export."]
+        return ["This is the first saved run, so there is nothing to compare yet."]
     prev = pd.read_csv(snapshot_path, dtype={"product_id": str})
     prev = prev.set_index("product_id")
     lines: list[str] = []
     prev_asof = prev["as_of_date"].iloc[0] if "as_of_date" in prev.columns and len(prev) else "unknown"
     for _, p in products.iterrows():
-        pid = p["product_id"]
+        pid, name = p["product_id"], p["display_name"]
         if pid not in prev.index:
-            lines.append(f"{pid}: new product since last run.")
+            lines.append(f"{name}: new product since last run.")
             continue
         q = prev.loc[pid]
         bits = []
         db = p["remaining_budget"] - q["remaining_budget"]
         if abs(db) >= 1:
-            bits.append(f"remaining budget {_money(db)}")
+            bits.append(f"money left {'+' if db > 0 else ''}{_money(db)}")
         dw = p["base_weekly_burn"] - q["base_weekly_burn"]
         if abs(dw) >= 1:
-            bits.append(f"weekly burn {'+' if dw > 0 else ''}{_money(dw)}")
+            bits.append(f"weekly spending {'+' if dw > 0 else ''}{_money(dw)}")
         if pd.notna(q.get("base_depletion_date")) and p["base_depletion_date"] is not None:
             shift = (p["base_depletion_date"] - date.fromisoformat(str(q["base_depletion_date"]))).days
             if shift:
-                bits.append(f"Base depletion {'+' if shift > 0 else ''}{shift} days")
+                bits.append(f"run-out date {'+' if shift > 0 else ''}{shift} days")
         if q["risk_tier"] != p["risk_tier"]:
             bits.append(f"risk {q['risk_tier']} → {p['risk_tier']}")
         if "schedule_status" in prev.columns and pd.notna(q["schedule_status"]) \
@@ -874,9 +1162,9 @@ def compute_delta(products: pd.DataFrame, snapshot_path: Path) -> list[str]:
                 bits.append(f"finish date {'+' if moved > 0 else ''}{moved} days")
         du = p["base_unfunded_points"] - q["base_unfunded_points"]
         if pd.notna(du) and abs(du) >= 0.5:
-            bits.append(f"unfunded points {'+' if du > 0 else ''}{du:.0f}")
+            bits.append(f"points the money won't cover {'+' if du > 0 else ''}{du:.0f}")
         if bits:
-            lines.append(f"{pid}: " + "; ".join(bits) + ".")
+            lines.append(f"{name}: " + "; ".join(bits) + ".")
     for pid in sorted(set(prev.index) - set(products["product_id"])):
         lines.append(f"{pid}: removed since last run.")
     header = f"Compared with last exported run (as-of {prev_asof}):"
@@ -889,25 +1177,32 @@ def key_drivers(products: pd.DataFrame) -> list[str]:
     for _, p in products.sort_values("tier_rank").iterrows():
         if p["risk_tier"] not in ("Critical", "Warning"):
             continue
-        parts = [f"**{p['product_id']} ({p['risk_tier']})** — {p['risk_reason'].rstrip('.')}"]
+        parts = [f"**{p['display_name']} ({p['risk_tier']}):** {p['risk_reason'].rstrip('.')}"]
         if not pd.isna(p["contractor_share_pct"]):
-            parts.append(f"Contractors are {p['contractor_share_pct']:.0f}% of burn")
+            parts.append(f"Contractors are {p['contractor_share_pct']:.0f}% of spending")
         if p["rolloff"]:
             n_buf = sum(1 for r in p["rolloff"] if r.get("in_buffer"))
             if len(p["rolloff"]) > n_buf:
-                parts.append(f"{len(p['rolloff']) - n_buf} contractor(s) roll off before period end")
+                parts.append(f"{len(p['rolloff']) - n_buf} contractor(s) leave before the period ends")
             if n_buf:
-                parts.append(f"{n_buf} contractor(s) roll off inside the cliff buffer")
+                parts.append(f"{n_buf} contractor(s) leave inside the grace period")
         if has_flag(p["false_velocity"]):
-            parts.append(f"carryover {p['carryover_pct']:g}% / rework {p['rework_pct']:g}% depress net velocity to "
-                         f"{p['base_net_velocity']:.1f} pts/sprint")
+            parts.append(f"with {p['carryover_pct']:g}% not finished and {p['rework_pct']:g}% redone, the team finishes "
+                         f"{p['base_net_velocity']:.1f} points a sprint")
         out.append("; ".join(parts) + ".")
     healthy = products[products["risk_tier"] == "Healthy"]
     if len(healthy):
         surplus = healthy["base_gap_at_period_end"].clip(lower=0).sum()
-        out.append(f"{len(healthy)} product(s) healthy, carrying a combined projected surplus of {_money(surplus)} at "
-                   "period end — a possible reallocation source.")
+        out.append(f"{len(healthy)} healthy product(s) should have {_money(surplus)} left over at period end, "
+                   "which could help an at-risk product.")
     return out
+
+
+def display_names(budgets: pd.DataFrame) -> dict[str, str]:
+    """product_id -> the name people see: the product name, with the ID added only when two products share a name."""
+    names = {pid: str(n).strip() for pid, n in zip(budgets["product_id"], budgets["product_name"])}
+    seen = [n.casefold() for n in names.values()]
+    return {pid: (pid if not n else f"{n} ({pid})" if seen.count(n.casefold()) > 1 else n) for pid, n in names.items()}
 
 
 def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DEFAULT_OUTPUT_DIR) -> ForecastResult:
@@ -920,6 +1215,7 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
     m_idx = metrics.set_index("product_id")
     pb_idx = product_burn.set_index("product_id")
     s_idx = scen.set_index(["product_id", "scenario"])
+    names = display_names(budgets)
     rows = []
     for _, b in budgets.iterrows():
         pid = b["product_id"]
@@ -938,6 +1234,8 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
         p = {
             "product_id": pid,
             "product_name": b["product_name"],
+            "display_name": names[pid],
+            "period_start": b["period_start"],
             "period_end": b["period_end"],
             "total_annual_budget": b["total_annual_budget"],
             "remaining_budget": b["remaining_budget"],
@@ -982,14 +1280,18 @@ def run_forecast(bundle: InputBundle, cfg: ForecastConfig, output_dir: Path = DE
             "points_to_cut_for_due_date": cut,
             "money_runs_out_before_finish": bool(dep is not None and done is not None and dep < done),
             "false_velocity": flag_false_velocity(met, cfg),
-            "context_switching": flag_context_switching(member_burn, pid),
+            "context_switching": flag_context_switching(member_burn, pid, names),
             "rolloff": flag_contractor_rolloff(member_burn, pid, b["period_end"], pb_idx.loc[pid, "weekly_burn"],
                                                cfg.cliff_buffer_weeks),
         }
         p["actions"] = recommend_actions(p, cfg)
         rows.append(p)
-    products = pd.DataFrame(rows).sort_values(["tier_rank", "base_depletion_date"], na_position="last").reset_index(drop=True)
-    for col in ("deadline_type", "target_release_date"):      # keep None (pandas 3 would turn it into NaN)
+    products = pd.DataFrame(rows)
+    # Riskiest first: by tier, then by run-out date. Healthy products keep the order of the input file.
+    products["_first_out"] = products["base_depletion_date"].where(products["risk_tier"] != "Healthy", None)
+    products = (products.sort_values(["tier_rank", "_first_out"], na_position="last", kind="stable")
+                .drop(columns="_first_out").reset_index(drop=True))
+    for col in ("deadline_type", "target_release_date", "period_start"):      # keep None (pandas 3 would turn it into NaN)
         products[col] = products[col].astype(object).where(products[col].notna(), None)
 
     kpis = {
@@ -1101,7 +1403,7 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
     tier_icon = {"Critical": "🔴 Critical", "Warning": "🟠 Warning", "Healthy": "🟢 Healthy",
                  "Insufficient Data": "⚪ Insufficient Data"}
     L = [
-        "# Meskhenet AI — Runway & Turnover-Risk Brief",
+        "# Meskhenet AI: Runway & Turnover-Risk Brief",
         "",
         f"**As-of:** {cfg.as_of_date.isoformat()} · **Last synced:** {synced_txt} · "
         f"**Generated:** {result.generated_at_utc:%Y-%m-%d %H:%M} UTC · **Source:** {bundle.source_label.split(':')[0]}",
@@ -1109,7 +1411,7 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
     ]
     if is_example_data(bundle.budgets):
         L += ["> ⚠️ **This looks like the Meskhenet AI example data, not your company's numbers.** "
-              "Download the blank template and enter your own products to get your real forecast.", ""]
+              "Fill in the blank template with your own products and company name to get your real forecast.", ""]
     if result.freshness_warnings:
         L += ["> ⚠️ **Data freshness**", *[f"> - {w}" for w in result.freshness_warnings], ""]
     if ai_summary:
@@ -1119,10 +1421,10 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
     L += [
         "## Executive KPIs",
         "",
-        "| Total Remaining Budget | Portfolio Weekly Burn | Products at Cliff Risk | Unfunded Backlog Points (Base / Slip) |",
+        "| Money left | Spending per week | Products at risk | Work the money won't cover, in points (today's pace / if work slips) |",
         "|---|---|---|---|",
         f"| {_money(k['total_remaining_budget'])} | {_money(k['portfolio_weekly_burn'])} "
-        f"(FTE {_money(k['portfolio_fte_weekly_burn'])} · Contractor {_money(k['portfolio_contractor_weekly_burn'])}) "
+        f"(employees {_money(k['portfolio_fte_weekly_burn'])} · contractors {_money(k['portfolio_contractor_weekly_burn'])}) "
         f"| {k['products_at_cliff_risk']} of {k['product_count']} ({k['products_critical']} Critical) "
         f"| {k['unfunded_backlog_points']:.0f} / {k['slip_unfunded_backlog_points']:.0f} |",
         "",
@@ -1140,47 +1442,50 @@ def render_markdown_report(result: ForecastResult, bundle: InputBundle, ai_summa
         "",
         "## Product Runway",
         "",
-        "| Product | Risk | Weekly Burn | Base Depletion | Slip Depletion | Base Variance (wks) | Gap @ Period End (Base) "
-        "| Contractor Share | Carryover / Rework | Unfunded Pts (Base) | Due · Schedule |",
+        "| Product | Money status | Spending per week | Runs out | Runs out if work slips | Weeks before (-) or after period end | Left over (-short) at period end "
+        "| Contractor share | Not finished / redone | Points the money won't cover | Due · Schedule |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for _, p in P.iterrows():
         L.append(
-            f"| {p['product_id']} — {p['product_name']} | {tier_icon[p['risk_tier']]} | {_money(p['base_weekly_burn'])} "
+            f"| {p['display_name']} | {tier_icon[p['risk_tier']]} | {_money(p['base_weekly_burn'])} "
             f"| {_fmt_date(p['base_depletion_date'])} | {_fmt_date(p['slip_depletion_date'])} "
             f"| {_fmt_num(p['base_variance_weeks'])} | {_money(p['base_gap_at_period_end'])} "
             f"| {_fmt_num(p['contractor_share_pct'], 0)}% | {_fmt_num(p['carryover_pct'], 0)}% / {_fmt_num(p['rework_pct'], 0)}% "
             f"| {_fmt_num(p['base_unfunded_points'], 0)} of {_fmt_num(p['remaining_backlog_points'], 0)} "
             f"| {_due_cell(p)} |"
         )
+    decs = leadership_decisions(P, cfg.as_of_date)
+    if decs:
+        L += ["", "## Decisions Needed", "", *[f"- **{_day(d.due)}:** {decision_text(d, P)}" for d in decs]]
     L += ["", "## Product Detail & Recommended Actions", ""]
     for _, p in P.iterrows():
-        L += [f"### {p['product_id']} — {p['product_name']} · {tier_icon[p['risk_tier']]}", "", f"{p['risk_reason']}", ""]
-        L.append(f"- **Burn:** {_money(p['base_weekly_burn'])}/wk · {_money(p['base_sprint_burn'])}/sprint "
-                 f"(FTE {_money(p['fte_weekly_burn'])} · Contractor {_money(p['contractor_weekly_burn'])}/wk)")
-        L.append(f"- **Scope fit (Base):** net velocity {_fmt_num(p['base_net_velocity'])} pts/sprint → "
-                 f"{_fmt_num(p['base_deliverable_points'], 0)} deliverable of {_fmt_num(p['remaining_backlog_points'], 0)} "
-                 f"backlog pts (Optimistic unfunded {_fmt_num(p['optimistic_unfunded_points'], 0)}, "
-                 f"Slip unfunded {_fmt_num(p['slip_unfunded_points'], 0)})")
+        L += [f"### {p['display_name']} · {tier_icon[p['risk_tier']]}", "", f"{p['risk_reason']}", ""]
+        L.append(f"- **Spending:** {_money(p['base_weekly_burn'])}/wk · {_money(p['base_sprint_burn'])}/sprint "
+                 f"(employees {_money(p['fte_weekly_burn'])} · contractors {_money(p['contractor_weekly_burn'])}/wk)")
+        L.append(f"- **Work the money covers:** at {_fmt_num(p['base_net_velocity'])} points finished per sprint, "
+                 f"{_fmt_num(p['base_deliverable_points'], 0)} of {_fmt_num(p['remaining_backlog_points'], 0)} "
+                 f"points (not covered: {_fmt_num(p['optimistic_unfunded_points'], 0)} in the best case, "
+                 f"{_fmt_num(p['slip_unfunded_points'], 0)} if work slips)")
         if p["target_release_date"] is not None:
             icon = SCHEDULE_ICON.get(p["schedule_status"], "")
             L.append(f"- {icon} **Schedule ({p['schedule_status']}):** {p['schedule_reason']}")
             if p["money_runs_out_before_finish"]:
                 L.append(f"- 💸 **Money runs out before the work finishes:** {_fmt_date(p['base_depletion_date'])} vs. "
-                         f"projected finish {_fmt_date(p['base_completion_date'])} (Base).")
+                         f"projected finish {_fmt_date(p['base_completion_date'])} at today's pace.")
         if has_flag(p["false_velocity"]):
-            L.append(f"- ⚠️ **False Velocity:** {p['false_velocity']}")
+            L.append(f"- ⚠️ **Velocity is higher than what actually ships:** {p['false_velocity']}")
         if p["context_switching"]:
             items = []
             for c in p["context_switching"]:
-                where = ", ".join(c["other_products"]) or (f"{c['unallocated_pct']:g}% unallocated in roster")
+                where = ", ".join(c["other_products"]) or (f"{c['unallocated_pct']:g}% not assigned")
                 items.append(f"{c['member_id']} ({c['role']}, {c['allocation_pct']:g}% here; also {where})")
-            L.append("- ⚠️ **Context-Switching Risk:** " + "; ".join(items))
+            L.append("- ⚠️ **People split across products:** " + "; ".join(items))
         if p["rolloff"]:
-            items = [f"{r['member_id']} ({r['role']}) ends {r['contract_end_date']:%b %d}"
-                     f"{' (inside the cliff buffer)' if r.get('in_buffer') else ''} — "
-                     f"{r['share_of_burn_pct']:.0f}% of burn" for r in p["rolloff"]]
-            L.append("- 🔻 **Contractor Roll-Off / Turnover Risk:** " + "; ".join(items))
+            items = [f"{r['member_id']} ({r['role']}) ends {_day(r['contract_end_date'])}"
+                     f"{' (inside the grace period)' if r.get('in_buffer') else ''}, "
+                     f"{r['share_of_burn_pct']:.0f}% of spending" for r in p["rolloff"]]
+            L.append("- 🔻 **Contractors leaving (knowledge-loss risk):** " + "; ".join(items))
         L += ["", "**Recommended actions**", "", *[f"1. {a}" for a in p["actions"]], ""]
     L += ["## Model Assumptions", "", *[f"- {a}" for a in cfg.assumptions()], ""]
     if result.issues:
@@ -1220,7 +1525,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Meskhenet AI budget runway & turnover-risk forecaster")
     ap.add_argument("--as-of-date", type=date.fromisoformat, default=date.today(),
                     help="YYYY-MM-DD (default: today)")
-    ap.add_argument("--cliff-buffer-weeks", type=float, default=4.0)
+    ap.add_argument("--cliff-buffer-weeks", type=float, default=2.0)
     ap.add_argument("--slip-multiplier", type=float, default=1.20, help="Slip-case weekly burn multiplier")
     ap.add_argument("--honor-contract-end-dates", action="store_true",
                     help="Stop contractor burn after contract_end_date")

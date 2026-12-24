@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import ai_summary as ai  # noqa: E402
 import forecast_engine as fe  # noqa: E402
 
-DEMO_AS_OF = date(2026, 11, 21)   # must match DEFAULT_AS_OF in src/app.py
+DEMO_AS_OF = date(2026, 12, 24)   # must match DEFAULT_AS_OF in src/app.py
 
 
 def main() -> int:

@@ -51,21 +51,18 @@
   .btn-ghost:hover { border-color: var(--bronze); }
   .btn-link { background: none; border: 1px solid transparent; color: var(--ink); padding: 0 12px; }
   .btn-link:hover { color: var(--bronze); }
-  .btn .sm { display: none; }
   .btn:focus-visible { outline: 3px solid var(--sapphire); outline-offset: 2px; }
 
   /* hero */
-  .hero { padding-top: 72px; padding-bottom: 40px; text-align: center; }
-  .eyebrow { display: inline-block; padding: 5px 12px; border-radius: 6px; background: var(--sapphire-soft);
-             color: var(--sapphire); font-size: 14px; font-weight: 600; }
-  h1 { margin: 18px auto 0; max-width: 18em; font: 600 clamp(34px, 5.2vw, 56px)/1.08 var(--head);
+  .hero { padding-top: 40px; padding-bottom: 40px; text-align: center; }
+  h1 { margin: 0 auto; max-width: 20em; font: 600 clamp(32px, 4.4vw, 48px)/1.08 var(--head);
        letter-spacing: -0.025em; text-wrap: balance; }
-  .lead { margin: 20px auto 0; max-width: 40em; font-size: 19px; color: var(--ink2); text-wrap: pretty; }
-  .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
+  .lead { margin: 14px auto 0; max-width: 40em; font-size: 19px; color: var(--ink2); text-wrap: pretty; }
+  .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 22px; }
   .fine { margin-top: 14px; font-size: 14px; color: var(--ink2); }
 
   /* screenshot */
-  .shot { margin: 44px auto 0; max-width: 1040px; }
+  .shot { margin: 28px auto 0; max-width: 1072px; }
   .shot img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line);
               box-shadow: 0 1px 2px rgba(18, 21, 28, 0.04), 0 24px 48px rgba(18, 21, 28, 0.08); }
   .shot figcaption { margin-top: 12px; font-size: 14px; color: var(--ink2); text-align: center; }
@@ -107,13 +104,12 @@
     .bar { height: 60px; }
     .brand img { height: 30px; }
     .wordmark { font-size: 17px; }
-    .bar .btn-ghost { display: none; }
+    .bar .btn-primary { display: none; }
     .bar nav { gap: 4px; }
     .bar .btn-link { width: 38px; padding: 0; }
-    .bar .btn-link span, .btn .lg { display: none; }
-    .btn .sm { display: inline; }
+    .bar .btn-link span { display: none; }
     .bar .btn { height: 38px; padding: 0 12px; font-size: 14px; }
-    .hero { padding-top: 48px; padding-bottom: 28px; }
+    .hero { padding-top: 32px; padding-bottom: 28px; }
     .lead { font-size: 17px; }
     .cta .btn { width: 100%; }
     section { padding: 52px 0; }
@@ -133,28 +129,30 @@
       <a class="btn btn-link" href="mailto:contact@meskhenetai.com" aria-label="Contact us: contact@meskhenetai.com" title="contact@meskhenetai.com">
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="3.5" width="15" height="11" rx="2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M2.5 5 L9 10 L15.5 5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>Contact</span></a>
-      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Try the demo</a>
-      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app"><span class="lg">Client sign-in</span><span class="sm">Sign in</span></a>
+      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app/?page=signin">Sign in</a>
+      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">See the sample forecast</a>
     </nav>
   </div>
 </header>
 
 <main>
   <div class="wrap hero">
-    <span class="eyebrow">Budget runway for engineering teams</span>
     <h1>See which teams run out of budget before the period ends.</h1>
-    <p class="lead">Meskhenet AI turns one spreadsheet (remaining budget per product, who's allocated where, and four
-      sprint numbers) into a runway forecast and a short brief for leadership. No Jira access, no timesheets.</p>
+    <p class="lead">Meskhenet AI turns one short spreadsheet (your products, your team and three sprint numbers)
+      into a clear forecast and dated decisions for leadership. No Jira access, no timesheets.</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Start a free trial</a>
-      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Explore the demo</a>
+      <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">See the sample forecast</a>
+      <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app/?page=signin">Start free trial</a>
     </div>
-    <p class="fine">Free to try. Sign in with Google on the app, download the template, and upload it.</p>
+    <p class="fine">No sign-in needed for the sample. The free trial uses your Google account.</p>
 
     <figure class="shot">
-      <img src="img/demo-leadership.webp" width="1600" height="1035" loading="eager"
-           alt="Meskhenet AI leadership view: 2 of 4 products may run out of money before Dec 31, with $705,000 left and dated decisions to renew, convert or release contractors.">
-      <figcaption>The leadership view of the demo, using a fictional company's numbers.</figcaption>
+      <picture>
+        <source media="(max-width: 560px)" srcset="img/dashboard-phone.webp" width="750" height="1810">
+        <img src="img/dashboard.webp" width="2000" height="1500" loading="eager"
+             alt="The Meskhenet AI dashboard: 2 of 4 products may run out of money before Mar 31. $1,095,000 left, $63,700 spent per week, a chart of money left by product, and dated decisions starting Feb 26.">
+      </picture>
+      <figcaption>The sample forecast for Sample Business, a made-up company.</figcaption>
     </figure>
   </div>
 
@@ -171,7 +169,7 @@
         <div class="card">
           <svg class="icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#EDF2FD" stroke="rgba(29,86,232,.3)"/><rect x="8" y="9" width="16" height="4" rx="2" fill="#1D56E8"/><rect x="8" y="15" width="11" height="4" rx="2" fill="#1D56E8" opacity=".6"/><rect x="8" y="21" width="6" height="4" rx="2" fill="#1D56E8" opacity=".3"/></svg>
           <h3>What the money actually covers</h3>
-          <p>How much of the remaining backlog the budget pays for, and whether each product finishes by its due date.</p>
+          <p>How much of the remaining work the budget pays for, and whether each product finishes by its due date.</p>
         </div>
         <div class="card">
           <svg class="icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#FBF3E0" stroke="rgba(138,101,34,.35)"/><rect x="8" y="9" width="16" height="15" rx="2.5" stroke="#8A6522" stroke-width="2" fill="none"/><path d="M8 14 H24 M12 7 V11 M20 7 V11" stroke="#8A6522" stroke-width="2" stroke-linecap="round"/></svg>
@@ -189,17 +187,17 @@
         <div class="card">
           <span class="num">1</span>
           <h3>Download the template</h3>
-          <p>Three small tables: budgets, team allocations and recent sprint numbers. A filled-in example shows the way.</p>
+          <p>Four short tabs: settings, products, team and sprints. A filled-in example shows the way.</p>
         </div>
         <div class="card">
           <span class="num">2</span>
           <h3>Fill it in and upload</h3>
-          <p>Role-average rates are fine and names are optional. Missing values are flagged, never silently filled in.</p>
+          <p>Average rates by role are fine and real names aren't needed. Missing values are listed, never guessed.</p>
         </div>
         <div class="card">
           <span class="num">3</span>
-          <h3>Get your brief</h3>
-          <p>In minutes: runway per product, the decisions leadership needs to make, and a brief you can download and share.</p>
+          <h3>Get your dashboard</h3>
+          <p>In minutes: when each product's money runs out, the decisions leadership needs to make, and a brief you can download and share.</p>
         </div>
       </div>
       <ul class="who" aria-label="Who it's for">
@@ -217,9 +215,9 @@
       </div>
       <ul class="checks">
         <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>Reports and exports identify people by member ID only.</span></li>
+          <span>Downloaded reports identify people by a made-up ID only.</span></li>
         <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>No timesheets: weekly cost comes from allocation, rate and hours per week.</span></li>
+          <span>No timesheets: weekly cost comes from share of time, rate and hours per week.</span></li>
         <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Each sign-in sees only its own company's page.</span></li>
         <li><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="9" fill="#10B981"/><path d="M5 9.3 L7.8 12 L13 6.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -230,12 +228,12 @@
 
   <section class="closing">
     <div class="wrap">
-      <h2>Check your runway before the year ends</h2>
-      <p class="sub">Try it on the demo company, or sign in and upload your own numbers. Questions? Email
+      <h2>See it before the money runs out</h2>
+      <p class="sub">Look through the sample, or sign in and upload your own numbers. Questions? Email
         <a href="mailto:contact@meskhenetai.com">contact@meskhenetai.com</a>.</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">Start a free trial</a>
-        <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app">Explore the demo</a>
+        <a class="btn btn-primary" href="https://sprintrunway-demo.streamlit.app">See the sample forecast</a>
+        <a class="btn btn-ghost" href="https://sprintrunway-demo.streamlit.app/?page=signin">Start free trial</a>
       </div>
     </div>
   </section>
