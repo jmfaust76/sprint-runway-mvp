@@ -24,7 +24,7 @@ from email.message import EmailMessage
 
 import portal as pt
 
-DEFAULT_URL = "https://sprintrunway-demo.streamlit.app"
+DEFAULT_URL = "https://meskhenetai.streamlit.app"
 
 
 def _settings() -> dict | None:
